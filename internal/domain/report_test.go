@@ -30,3 +30,13 @@ func TestReportRevisionCanSupersedeOnlySameReport(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestReportRevisionCanSupersedeSameReport(t *testing.T) {
+	err := ValidateSupersession(
+		ReportRevision{ID: "r2", FinancialReportID: "report-a"},
+		ReportRevision{ID: "r1", FinancialReportID: "report-a"},
+	)
+	if err != nil {
+		t.Fatalf("got %v, want nil", err)
+	}
+}
