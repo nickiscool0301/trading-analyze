@@ -122,3 +122,34 @@ func TestClassifyRejectsMissingPeriod(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestClassifyEnglishNegativeAssurance(t *testing.T) {
+	tests := []struct {
+		name      string
+		title     string
+		assurance domain.Assurance
+	}{
+		{
+			name:      "unaudited is not audited",
+			title:     "Unaudited annual consolidated financial statements 2024",
+			assurance: domain.AssuranceUnaudited,
+		},
+		{
+			name:      "unreviewed is not reviewed",
+			title:     "Unreviewed annual consolidated financial statements 2024",
+			assurance: domain.AssuranceUnknown,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := New().Classify(domain.Candidate{OriginalTitle: tt.title})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Assurance != tt.assurance {
+				t.Fatalf("Assurance = %q, want %q", result.Assurance, tt.assurance)
+			}
+		})
+	}
+}

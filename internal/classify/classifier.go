@@ -140,12 +140,14 @@ func detectScope(title string) domain.ReportScope {
 
 func detectAssurance(title string, period domain.PeriodKind) domain.Assurance {
 	switch {
+	case containsAny(title, "unaudited", "chua kiem toan"):
+		return domain.AssuranceUnaudited
+	case containsAny(title, "unreviewed"):
+		return domain.AssuranceUnknown
 	case containsAny(title, "da kiem toan", "audited", "audit"):
 		return domain.AssuranceAudited
 	case containsAny(title, "da soat xet", "reviewed", "review"):
 		return domain.AssuranceReviewed
-	case containsAny(title, "unaudited", "chua kiem toan"):
-		return domain.AssuranceUnaudited
 	case period == domain.PeriodQuarter:
 		return domain.AssuranceUnaudited
 	case period == domain.PeriodAnnual:
