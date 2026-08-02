@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -101,6 +102,131 @@ func TestClientHonorsRetryAfterWithoutRealSleep(t *testing.T) {
 	defer response.Body.Close()
 	if len(delays) != 1 || delays[0] != 2*time.Second {
 		t.Fatalf("retry delays = %v", delays)
+	}
+}
+
+func TestClientNeverShortensLongRetryAfterWithBackoffCap(t *testing.T) {
+	var calls atomic.Int32
+	var delays []time.Duration
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.Header().Set("Retry-After", "60")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer server.Close()
+	client := newTestClient(server.Client(), WithRobotsDisabled(), WithMaxAttempts(2), WithBackoff(time.Second), WithJitter(func(time.Duration) time.Duration { return 0 }), WithSleep(func(_ context.Context, delay time.Duration) error {
+		delays = append(delays, delay)
+		return nil
+	}))
+	response, err := client.Get(context.Background(), server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if len(delays) != 1 || delays[0] != 60*time.Second {
+		t.Fatalf("retry delays = %v", delays)
+	}
+}
+
+func TestClientPreservesFinalURLAcrossSameHostRedirect(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, "/final", http.StatusFound)
+			return
+		}
+		_, _ = io.WriteString(w, "final")
+	}))
+	defer server.Close()
+	response, err := newTestClient(server.Client(), WithRobotsDisabled()).Get(context.Background(), server.URL+"/start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.FinalURL != server.URL+"/final" {
+		t.Fatalf("FinalURL = %q", response.FinalURL)
+	}
+}
+
+func TestClientChecksRobotsOnCrossHostRedirectDestination(t *testing.T) {
+	var destinationCalls atomic.Int32
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			_, _ = io.WriteString(w, "User-agent: *\nDisallow: /\n")
+			return
+		}
+		destinationCalls.Add(1)
+		_, _ = io.WriteString(w, "should not fetch")
+	}))
+	defer destination.Close()
+	destinationURL := strings.Replace(destination.URL, "127.0.0.1", "localhost", 1)
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		http.Redirect(w, r, destinationURL+"/report", http.StatusFound)
+	}))
+	defer source.Close()
+
+	_, err := newTestClient(source.Client()).Get(context.Background(), source.URL+"/start")
+	if !errors.Is(err, ErrRobotsDisallowed) {
+		t.Fatalf("error = %v", err)
+	}
+	if destinationCalls.Load() != 0 {
+		t.Fatalf("destination calls = %d", destinationCalls.Load())
+	}
+}
+
+func TestClientBoundsRedirectCycles(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		http.Redirect(w, r, r.URL.Path, http.StatusFound)
+	}))
+	defer server.Close()
+	_, err := newTestClient(server.Client()).Get(context.Background(), server.URL+"/cycle")
+	if ClassOf(err) != ErrorPermanent {
+		t.Fatalf("class = %q, error = %v", ClassOf(err), err)
+	}
+}
+
+func TestClientDrainsRetryableResponseBodyBeforeClose(t *testing.T) {
+	var body *trackingBody
+	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		body = &trackingBody{Reader: strings.NewReader("temporary body")}
+		return &http.Response{StatusCode: http.StatusServiceUnavailable, Status: "503 Service Unavailable", Header: make(http.Header), Body: body, Request: request}, nil
+	})
+	client := newTestClient(&http.Client{Transport: transport}, WithRobotsDisabled(), WithMaxAttempts(1))
+	_, err := client.Get(context.Background(), "http://example.test/report")
+	if !errors.Is(err, ErrTransient) {
+		t.Fatalf("error = %v", err)
+	}
+	if body.reads == 0 || !body.closed {
+		t.Fatalf("body reads = %d, closed = %t", body.reads, body.closed)
+	}
+}
+
+func TestNormalizeHostUnifiesPortsTrailingDotsAndIPv6Aliases(t *testing.T) {
+	cases := []struct{ raw, want string }{
+		{"http://Example.COM:80/report", "example.com"},
+		{"https://example.com:443/report", "example.com"},
+		{"http://example.com:8080/report", "example.com"},
+		{"http://[2001:DB8::1]:80/report", "2001:db8::1"},
+		{"http://[2001:db8::1]/report", "2001:db8::1"},
+	}
+	for _, tc := range cases {
+		u, err := url.Parse(tc.raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := normalizeHost(u); got != tc.want {
+			t.Errorf("normalizeHost(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
 	}
 }
 
@@ -223,6 +349,19 @@ func TestResponseBodyCloseReleasesHostConcurrency(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
+type trackingBody struct {
+	*strings.Reader
+	reads  int
+	closed bool
+}
+
+func (b *trackingBody) Read(p []byte) (int, error) { b.reads++; return b.Reader.Read(p) }
+func (b *trackingBody) Close() error               { b.closed = true; return nil }
 
 func TestClientAlwaysUsesCapacityOnePerHost(t *testing.T) {
 	firstStarted := make(chan struct{})

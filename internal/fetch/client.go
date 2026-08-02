@@ -31,6 +31,8 @@ type Request struct {
 
 type Option func(*Client)
 
+const maxDrainBytes = 64 << 10
+
 func WithHTTPClient(client *http.Client) Option {
 	return func(c *Client) {
 		if client == nil {
@@ -40,6 +42,7 @@ func WithHTTPClient(client *http.Client) Option {
 		if copy.Timeout == 0 {
 			copy.Timeout = 30 * time.Second
 		}
+		copy.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
 		c.httpClient = &copy
 	}
 }
@@ -94,6 +97,8 @@ type Client struct {
 	hostsMu            sync.Mutex
 	hosts              map[string]*hostState
 	robots             map[string]robotsEntry
+	robotsFlights      map[string]*robotsFlight
+	maxRedirects       int
 }
 
 func New(cfg config.Config, options ...Option) *Client {
@@ -106,12 +111,13 @@ func New(cfg config.Config, options ...Option) *Client {
 		userAgent:  "trading-analyze/1.0 (+" + cfg.CrawlerContact + ")",
 		perHostRPS: rps, perHostConcurrency: 1,
 		maxAttempts: 3, backoff: time.Second, robotsRetryWindow: time.Hour,
-		now: time.Now, hosts: make(map[string]*hostState), robots: make(map[string]robotsEntry),
+		now: time.Now, hosts: make(map[string]*hostState), robots: make(map[string]robotsEntry), robotsFlights: make(map[string]*robotsFlight), maxRedirects: 10,
 	}
 	defaultHTTPClient := *http.DefaultClient
 	if defaultHTTPClient.Timeout == 0 {
 		defaultHTTPClient.Timeout = 30 * time.Second
 	}
+	defaultHTTPClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
 	client.httpClient = &defaultHTTPClient
 	client.jitter = func(d time.Duration) time.Duration {
 		if d <= 0 {
@@ -135,9 +141,6 @@ func (c *Client) GetConditional(ctx context.Context, request Request) (Response,
 	if err != nil {
 		return Response{}, err
 	}
-	if err := c.checkRobots(ctx, target); err != nil {
-		return Response{}, err
-	}
 	headers := make(http.Header)
 	if request.ETag != "" {
 		headers.Set("If-None-Match", request.ETag)
@@ -153,18 +156,17 @@ func (c *Client) GetConditional(ctx context.Context, request Request) (Response,
 		if ClassOf(err) != ErrorTransient || attempt == c.maxAttempts {
 			return Response{}, err
 		}
-		delay := c.backoff * time.Duration(1<<(attempt-1))
-		if delay > 30*time.Second {
-			delay = 30 * time.Second
+		if errors.Is(err, errorsRobotsUnavailable) {
+			return Response{}, err
 		}
+		delay := c.backoff * time.Duration(1<<(attempt-1))
 		if retryAfter, ok := retryAfterFromError(err, c.now()); ok && retryAfter > delay {
 			delay = retryAfter
 		}
 		if c.jitter != nil {
-			delay += c.jitter(delay)
-		}
-		if delay > 30*time.Second {
-			delay = 30 * time.Second
+			if jitter := c.jitter(delay); jitter > 0 {
+				delay += jitter
+			}
 		}
 		if err := c.sleep(ctx, delay); err != nil {
 			return Response{}, err
@@ -189,21 +191,50 @@ func retryAfterFromError(err error, now time.Time) (time.Duration, bool) {
 }
 
 func (c *Client) doRequest(ctx context.Context, target *url.URL, headers http.Header) (Response, error) {
-	response, err := c.doRequestRaw(ctx, target, headers)
-	if err != nil {
-		return Response{}, err
+	return c.doRequestHops(ctx, target, headers, true)
+}
+
+func (c *Client) doRequestHops(ctx context.Context, target *url.URL, headers http.Header, checkRobots bool) (Response, error) {
+	for redirects := 0; ; redirects++ {
+		if checkRobots {
+			if err := c.checkRobots(ctx, target); err != nil {
+				return Response{}, err
+			}
+		}
+		response, err := c.doRequestRaw(ctx, target, headers)
+		if err != nil {
+			return Response{}, err
+		}
+		if response.StatusCode == http.StatusNotModified {
+			return response, nil
+		}
+		location := response.Headers.Get("Location")
+		if response.StatusCode >= 300 && response.StatusCode < 400 && location != "" {
+			if redirects >= c.maxRedirects {
+				_ = drainAndClose(response.Body)
+				return Response{}, newClassifiedError(ErrorPermanent, errors.New("redirect limit exceeded"))
+			}
+			next, resolveErr := resolveRedirect(target, location)
+			_ = drainAndClose(response.Body)
+			if resolveErr != nil {
+				return Response{}, resolveErr
+			}
+			target = next
+			continue
+		}
+		if !checkRobots {
+			return response, nil
+		}
+		if response.StatusCode >= 200 && response.StatusCode < 400 {
+			return response, nil
+		}
+		bodyErr := &responseError{
+			err:        newClassifiedError(classifyStatus(response.StatusCode), errors.New(http.StatusText(response.StatusCode))),
+			retryAfter: response.Headers.Get("Retry-After"),
+		}
+		_ = drainAndClose(response.Body)
+		return Response{}, bodyErr
 	}
-	if response.StatusCode >= 200 && response.StatusCode < 400 {
-		return response, nil
-	}
-	bodyErr := &responseError{
-		err:        newClassifiedError(classifyStatus(response.StatusCode), errors.New(http.StatusText(response.StatusCode))),
-		retryAfter: response.Headers.Get("Retry-After"),
-	}
-	if response.Body != nil {
-		_ = response.Body.Close()
-	}
-	return Response{}, bodyErr
 }
 
 func (c *Client) doRequestRaw(ctx context.Context, target *url.URL, headers http.Header) (Response, error) {
@@ -243,12 +274,40 @@ func (c *Client) doRequestRaw(ctx context.Context, target *url.URL, headers http
 		}
 		return Response{}, newClassifiedError(ErrorPermanent, err)
 	}
-	if response.StatusCode == http.StatusNotModified {
-		_ = response.Body.Close()
-		release()
-		return Response{StatusCode: response.StatusCode, FinalURL: response.Request.URL.String(), Headers: response.Header.Clone(), NotModified: true}, nil
+	finalURL := target.String()
+	if response.Request != nil && response.Request.URL != nil {
+		finalURL = response.Request.URL.String()
 	}
-	return Response{Body: &releaseBody{ReadCloser: response.Body, release: release}, StatusCode: response.StatusCode, FinalURL: response.Request.URL.String(), Headers: response.Header.Clone()}, nil
+	if response.StatusCode == http.StatusNotModified {
+		_ = drainAndClose(response.Body)
+		release()
+		return Response{StatusCode: response.StatusCode, FinalURL: finalURL, Headers: response.Header.Clone(), NotModified: true}, nil
+	}
+	return Response{Body: &releaseBody{ReadCloser: response.Body, release: release}, StatusCode: response.StatusCode, FinalURL: finalURL, Headers: response.Header.Clone()}, nil
+}
+
+func drainAndClose(body io.ReadCloser) error {
+	if body == nil {
+		return nil
+	}
+	_, readErr := io.Copy(io.Discard, io.LimitReader(body, maxDrainBytes))
+	closeErr := body.Close()
+	if readErr != nil {
+		return readErr
+	}
+	return closeErr
+}
+
+func resolveRedirect(current *url.URL, location string) (*url.URL, error) {
+	next, err := current.Parse(location)
+	if err != nil {
+		return nil, newClassifiedError(ErrorPermanent, err)
+	}
+	validated, err := validateURL(next.String())
+	if err != nil {
+		return nil, err
+	}
+	return validated, nil
 }
 
 type releaseBody struct {

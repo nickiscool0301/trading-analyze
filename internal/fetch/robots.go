@@ -18,44 +18,71 @@ type robotsEntry struct {
 	blocked bool
 }
 
+type robotsFlight struct {
+	done chan struct{}
+}
+
 func (c *Client) checkRobots(ctx context.Context, target *url.URL) error {
 	if c.robotsDisabled {
 		return nil
 	}
 	host := normalizeHost(target)
-	now := c.now()
-	c.hostsMu.Lock()
-	entry, ok := c.robots[host]
-	if ok && now.Before(entry.expires) {
+	for {
+		now := c.now()
+		c.hostsMu.Lock()
+		entry, ok := c.robots[host]
+		if ok && now.Before(entry.expires) {
+			c.hostsMu.Unlock()
+			if entry.blocked {
+				return newClassifiedError(ErrorTransient, errorsRobotsUnavailable)
+			}
+			if entry.data != nil && !entry.data.TestAgent(target.Path, c.userAgent) {
+				return ErrRobotsDisallowed
+			}
+			return nil
+		}
+		if flight := c.robotsFlights[host]; flight != nil {
+			c.hostsMu.Unlock()
+			select {
+			case <-flight.done:
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		flight := &robotsFlight{done: make(chan struct{})}
+		c.robotsFlights[host] = flight
 		c.hostsMu.Unlock()
-		if entry.blocked {
-			return newClassifiedError(ErrorTransient, errorsRobotsUnavailable)
-		}
-		if entry.data != nil && !entry.data.TestAgent(target.Path, c.userAgent) {
-			return ErrRobotsDisallowed
-		}
-		return nil
-	}
-	c.hostsMu.Unlock()
 
+		err := c.fetchRobots(ctx, target, host, now)
+		c.hostsMu.Lock()
+		delete(c.robotsFlights, host)
+		close(flight.done)
+		c.hostsMu.Unlock()
+		return err
+	}
+}
+
+func (c *Client) fetchRobots(ctx context.Context, target *url.URL, host string, now time.Time) error {
 	robotsURL := *target
 	robotsURL.Path, robotsURL.RawPath, robotsURL.RawQuery, robotsURL.Fragment = "/robots.txt", "", "", ""
-	response, err := c.doRequestRaw(ctx, &robotsURL, nil)
+	response, err := c.doRequestHops(ctx, &robotsURL, nil, false)
 	if err != nil {
 		if ClassOf(err) == ErrorTransient {
-			c.hostsMu.Lock()
-			c.robots[host] = robotsEntry{expires: now.Add(c.robotsRetryWindow), blocked: true}
-			c.hostsMu.Unlock()
+			c.cacheRobotsBlocked(host, now)
+			return newRobotsTransient(err)
 		}
 		return err
 	}
 	body, readErr := io.ReadAll(response.Body)
 	closeErr := response.Body.Close()
 	if readErr != nil {
-		return newClassifiedError(ErrorTransient, readErr)
+		c.cacheRobotsBlocked(host, now)
+		return newRobotsTransient(readErr)
 	}
 	if closeErr != nil {
-		return newClassifiedError(ErrorTransient, closeErr)
+		c.cacheRobotsBlocked(host, now)
+		return newRobotsTransient(closeErr)
 	}
 	if response.StatusCode == http.StatusNotFound {
 		c.hostsMu.Lock()
@@ -66,15 +93,15 @@ func (c *Client) checkRobots(ctx context.Context, target *url.URL) error {
 	if class := classifyStatus(response.StatusCode); class != ErrorPermanent {
 		failure := newClassifiedError(class, errors.New(http.StatusText(response.StatusCode)))
 		if class == ErrorTransient {
-			c.hostsMu.Lock()
-			c.robots[host] = robotsEntry{expires: now.Add(c.robotsRetryWindow), blocked: true}
-			c.hostsMu.Unlock()
+			c.cacheRobotsBlocked(host, now)
+			return newRobotsTransient(failure)
 		}
 		return failure
 	}
 	data, parseErr := robotstxt.FromStatusAndBytes(response.StatusCode, body)
 	if parseErr != nil {
-		return newClassifiedError(ErrorTransient, parseErr)
+		c.cacheRobotsBlocked(host, now)
+		return newRobotsTransient(parseErr)
 	}
 	c.hostsMu.Lock()
 	c.robots[host] = robotsEntry{expires: now.Add(24 * time.Hour), data: data}
@@ -85,6 +112,16 @@ func (c *Client) checkRobots(ctx context.Context, target *url.URL) error {
 	return nil
 }
 
+func (c *Client) cacheRobotsBlocked(host string, now time.Time) {
+	c.hostsMu.Lock()
+	c.robots[host] = robotsEntry{expires: now.Add(c.robotsRetryWindow), blocked: true}
+	c.hostsMu.Unlock()
+}
+
+func newRobotsTransient(err error) error {
+	return newClassifiedError(ErrorTransient, errors.Join(errorsRobotsUnavailable, err))
+}
+
 var errorsRobotsUnavailable = &robotsUnavailableError{}
 
 type robotsUnavailableError struct{}
@@ -92,5 +129,5 @@ type robotsUnavailableError struct{}
 func (*robotsUnavailableError) Error() string { return "robots.txt temporarily unavailable" }
 
 func normalizeHost(u *url.URL) string {
-	return strings.ToLower(strings.TrimSuffix(u.Host, "."))
+	return strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 }
