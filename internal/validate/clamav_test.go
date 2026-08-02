@@ -1,0 +1,136 @@
+package validate
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestClamAVScanUsesINSTREAMFramingAndMapsClean(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	serverErr := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer conn.Close()
+		reader := bufio.NewReader(conn)
+		command, err := reader.ReadBytes(0)
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		if string(command) != "zINSTREAM\x00" {
+			serverErr <- fmt.Errorf("command = %q", command)
+			return
+		}
+		var payload bytes.Buffer
+		for {
+			var size uint32
+			if err := binary.Read(reader, binary.BigEndian, &size); err != nil {
+				serverErr <- err
+				return
+			}
+			if size == 0 {
+				break
+			}
+			chunk := make([]byte, size)
+			if _, err := io.ReadFull(reader, chunk); err != nil {
+				serverErr <- err
+				return
+			}
+			payload.Write(chunk)
+		}
+		if payload.String() != "payload" {
+			serverErr <- fmt.Errorf("payload = %q", payload.Bytes())
+			return
+		}
+		_, err = io.WriteString(conn, "stream: OK\n")
+		serverErr <- err
+	}()
+
+	scanner := NewClamAV(listener.Addr().String(), time.Second)
+	status, err := scanner.Scan(context.Background(), strings.NewReader("payload"))
+	if err != nil || status != ScanClean {
+		t.Fatalf("status=%v err=%v", status, err)
+	}
+	if err := <-serverErr; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClamAVScanMapsFoundAndError(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		answer string
+		want   ScanStatus
+	}{
+		{name: "infected", answer: "stream: FOUND\n", want: ScanInfected},
+		{name: "error", answer: "stream: ERROR\n", want: ScanError},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			go func() {
+				conn, _ := listener.Accept()
+				if conn != nil {
+					defer conn.Close()
+					reader := bufio.NewReader(conn)
+					_, _ = reader.ReadBytes(0)
+					for {
+						var size uint32
+						if binary.Read(reader, binary.BigEndian, &size) != nil {
+							return
+						}
+						if size == 0 {
+							break
+						}
+						_, _ = io.CopyN(io.Discard, reader, int64(size))
+					}
+					io.WriteString(conn, test.answer)
+				}
+			}()
+			status, err := NewClamAV(listener.Addr().String(), time.Second).Scan(context.Background(), strings.NewReader("x"))
+			if err != nil || status != test.want {
+				t.Fatalf("status=%v err=%v", status, err)
+			}
+		})
+	}
+}
+
+func TestClamAVScanHonorsContextDeadline(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		conn, _ := listener.Accept()
+		if conn != nil {
+			defer conn.Close()
+			time.Sleep(200 * time.Millisecond)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err = NewClamAV(listener.Addr().String(), time.Second).Scan(ctx, strings.NewReader("x"))
+	if err == nil || !strings.Contains(err.Error(), "context deadline exceeded") {
+		t.Fatalf("error = %v", err)
+	}
+}
