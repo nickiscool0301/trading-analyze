@@ -30,7 +30,7 @@ func (b ChromedpBrowser) Search(ctx context.Context, seedURL, ticker string, win
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(ticker) == "" || window.From.IsZero() || window.To.IsZero() || window.From.After(window.To) {
+	if strings.TrimSpace(ticker) == "" || window.From.IsZero() || window.To.IsZero() || !validDateWindow(window) {
 		return nil, errors.New("invalid HOSE search inputs")
 	}
 	ctx, cancel := context.WithTimeout(ctx, b.timeout())
@@ -52,6 +52,7 @@ func (b ChromedpBrowser) Search(ctx context.Context, seedURL, ticker string, win
 		return nil, err
 	}
 	initialCompleted := capture.completedCount()
+	capture.beginTransition(initialSignature)
 	if err := chromedp.Run(browserCtx, fillSearchForm(ticker, window)); err != nil {
 		return nil, err
 	}
@@ -69,6 +70,7 @@ func (b ChromedpBrowser) Search(ctx context.Context, seedURL, ticker string, win
 		}
 		seenPages[signature] = true
 		completedBeforeClick := capture.completedCount()
+		capture.beginTransition(signature)
 		clicked, err := clickNextPage(browserCtx)
 		if err != nil || !clicked {
 			if err != nil {
@@ -124,9 +126,10 @@ func fillSearchForm(ticker string, window adapters.DateWindow) chromedp.Action {
 func searchControlScript() string {
 	return `(() => {
   const norm = v => (v || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-  const bounded = el => [el.getAttribute("aria-label"), el.getAttribute("placeholder"), el.getAttribute("name"), el.getAttribute("id"), el.labels && [...el.labels].map(x => x.textContent).join(" "), el.parentElement && el.parentElement.innerText.slice(0, 256), el.previousElementSibling && el.previousElementSibling.textContent, el.nextElementSibling && el.nextElementSibling.textContent].join(" ");
-  const controls = [...document.querySelectorAll("input,select,textarea")];
-  const find = wanted => controls.find(el => norm(bounded(el)).includes(wanted));
+  const bounded = el => { const group = el.closest("label,[role=group],fieldset,.form-group,.form-field"); return [el.getAttribute("aria-label"), el.getAttribute("placeholder"), el.getAttribute("name"), el.getAttribute("id"), el.labels && [...el.labels].map(x => x.textContent).join(" "), group && group.textContent.slice(0, 256), el.previousElementSibling && el.previousElementSibling.textContent, el.nextElementSibling && el.nextElementSibling.textContent].join(" "); };
+  const controls = [...document.querySelectorAll("input,select,textarea")].filter(el => !el.disabled);
+  const score = (el, wanted) => { const aria = norm(el.getAttribute("aria-label")), placeholder = norm(el.getAttribute("placeholder")), label = norm(el.labels && [...el.labels].map(x => x.textContent).join(" ")), local = norm(bounded(el)); if (aria === wanted) return 400; if (placeholder === wanted) return 390; if (label === wanted) return 380; if (local === wanted) return 200; if (local.includes(wanted)) return 100; return 0; };
+  const find = wanted => { const scored = controls.map(el => ({el, score: score(el, wanted)})).filter(x => x.score > 0); const best = Math.max(0, ...scored.map(x => x.score)); const matches = scored.filter(x => x.score === best); if (matches.length !== 1) throw new Error("ambiguous HOSE form control"); return matches[0].el; };
   const set = (el, value) => {
     if (!el) throw new Error("HOSE search control missing");
     const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
@@ -163,18 +166,26 @@ func clickNextPage(ctx context.Context) (bool, error) {
 }
 
 func paginationReady(before, after string, matchingResponseComplete bool) bool {
-	return matchingResponseComplete || before != after
+	return before != after && matchingResponseComplete
 }
 
 func waitForPageLifecycle(ctx context.Context, before string, capture *jsonCapture, completedBefore uint64) error {
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
+	stableSince := time.Time{}
 	for {
 		signature, err := pageSignature(ctx)
 		if err != nil {
 			return err
 		}
-		if paginationReady(before, signature, capture.completedCount() > completedBefore) {
+		if err := capture.transitionError(); err != nil {
+			return err
+		}
+		if signature != before && stableSince.IsZero() {
+			stableSince = time.Now()
+		}
+		quiet := !stableSince.IsZero() && time.Since(stableSince) >= 100*time.Millisecond
+		if capture.transitionReady(signature, quiet, completedBefore) {
 			return nil
 		}
 		select {
@@ -202,20 +213,21 @@ func denyDownloads() chromedp.Action {
 }
 
 type jsonCapture struct {
-	mu        sync.Mutex
-	pattern   *regexp.Regexp
-	pending   map[string]struct{}
-	bodies    map[string][]byte
-	errors    map[string]string
-	active    int
-	completed uint64
-	accepting bool
-	done      chan struct{}
-	doneOnce  sync.Once
+	mu         sync.Mutex
+	pattern    *regexp.Regexp
+	pending    map[string]struct{}
+	bodies     map[string][]byte
+	errors     map[string]string
+	active     int
+	completed  uint64
+	transition *transitionState
+	accepting  bool
+	done       chan struct{}
+	doneOnce   sync.Once
 }
 
 func newJSONCapture(ctx context.Context, pattern *regexp.Regexp) *jsonCapture {
-	c := &jsonCapture{pattern: pattern, pending: map[string]struct{}{}, bodies: map[string][]byte{}, errors: map[string]string{}, accepting: true, done: make(chan struct{})}
+	c := &jsonCapture{pattern: pattern, pending: map[string]struct{}{}, bodies: map[string][]byte{}, errors: map[string]string{}, accepting: true, done: make(chan struct{}), transition: newTransitionState()}
 	chromedp.ListenTarget(ctx, func(event any) {
 		switch event := event.(type) {
 		case *network.EventResponseReceived:
@@ -233,8 +245,12 @@ func newJSONCapture(ctx context.Context, pattern *regexp.Regexp) *jsonCapture {
 func (c *jsonCapture) received(id string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.transition == nil {
+		c.transition = newTransitionState()
+	}
 	if c.accepting {
 		c.pending[id] = struct{}{}
+		c.transition.responseReceived(id)
 	}
 }
 func (c *jsonCapture) finished(id string, get func() ([]byte, error)) {
@@ -256,10 +272,13 @@ func (c *jsonCapture) finished(id string, get func() ([]byte, error)) {
 		defer c.mu.Unlock()
 		if err != nil {
 			c.errors[id] = err.Error()
+			c.transition.bodyFailed(id, err)
 		} else if !json.Valid(body) {
 			c.errors[id] = "malformed JSON response"
+			c.transition.bodyFailed(id, errors.New("malformed JSON response"))
 		} else {
 			c.bodies[id] = body
+			c.transition.bodyFinished(id)
 		}
 		c.completed++
 		c.active--
@@ -278,7 +297,30 @@ func (c *jsonCapture) failed(id string, err error) {
 	if _, ok := c.pending[id]; ok {
 		delete(c.pending, id)
 		c.errors[id] = err.Error()
+		c.transition.loadingFailed(id, err)
+		c.completed++
 	}
+}
+
+func (c *jsonCapture) beginTransition(before string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.transition.begin(before)
+}
+
+func (c *jsonCapture) transitionReady(after string, quiet bool, completedBefore uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.transition == nil {
+		return false
+	}
+	return c.transition.ready(after, quiet) && (c.completed > completedBefore || len(c.transition.responses) == 0)
+}
+
+func (c *jsonCapture) transitionError() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.transition.error()
 }
 func (c *jsonCapture) stop(ctx context.Context) error {
 	c.mu.Lock()

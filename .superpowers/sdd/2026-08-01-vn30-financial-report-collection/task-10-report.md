@@ -46,3 +46,18 @@ go test -race ./internal/adapters/hose ./internal/adapters/composition ./interna
 CGO_ENABLED=0 go test -mod=readonly ./...                                          PASS
 git diff --check                                                                    PASS
 ```
+
+## Remaining Fixes
+
+- Review-fix base commit: `ac61305`.
+- Control selection now scores exact aria-label, placeholder, and associated-label matches above nearest local group/sibling text, rejecting ambiguous ties and avoiding shared-parent text.
+- Pagination transitions require a changed page plus all matching response IDs to settle through body retrieval or LoadingFailed; zero-response transitions use a bounded quiet period. LoadingFailed increments completion and surfaces immediately.
+- Search window validation uses the same inclusive UTC calendar-date normalization as record filtering, including cross-timezone same-date boundaries.
+
+## Remaining Fix Verification
+
+```text
+go test -race ./internal/adapters/... ./internal/collect -v  PASS
+CGO_ENABLED=0 go test -mod=readonly ./...                 PASS
+git diff --check                                           PASS
+```

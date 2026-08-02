@@ -131,16 +131,45 @@ func TestHOSEWindowUsesInclusiveUTCCalendarDates(t *testing.T) {
 
 func TestSearchControlScriptSetsAllFormControlTypesAndNearbyText(t *testing.T) {
 	script := searchControlScript()
-	for _, fragment := range []string{"HTMLInputElement", "HTMLTextAreaElement", "HTMLSelectElement", "parentElement", "previousElementSibling", "nextElementSibling", "input", "change"} {
+	for _, fragment := range []string{"HTMLInputElement", "HTMLTextAreaElement", "HTMLSelectElement", "closest", "previousElementSibling", "nextElementSibling", "input", "change"} {
 		if !strings.Contains(script, fragment) {
 			t.Fatalf("control script missing %q", fragment)
 		}
 	}
+	if strings.Contains(script, "parentElement.innerText") {
+		t.Fatal("control script uses whole parent text")
+	}
+}
+
+func TestControlMatcherUsesNearestLabelsAndRejectsAmbiguousTies(t *testing.T) {
+	controls := []controlCandidate{
+		{ID: "ticker", AssociatedLabel: "Mã chứng khoán", LocalText: "Mã chứng khoán"},
+		{ID: "from", AssociatedLabel: "Từ ngày", LocalText: "Từ ngày"},
+		{ID: "to", AssociatedLabel: "Đến ngày", LocalText: "Đến ngày"},
+	}
+	for wanted, expected := range map[string]string{"ma chung khoan": "ticker", "tu ngay": "from", "den ngay": "to"} {
+		got, err := chooseControl(controls, wanted)
+		if err != nil || got.ID != expected {
+			t.Fatalf("chooseControl(%q) = %+v, %v", wanted, got, err)
+		}
+	}
+	_, err := chooseControl([]controlCandidate{{ID: "a", AssociatedLabel: "Từ ngày"}, {ID: "b", AssociatedLabel: "Từ ngày"}}, "tu ngay")
+	if !errors.Is(err, ErrAmbiguousControl) {
+		t.Fatalf("ambiguous control error = %v", err)
+	}
 }
 
 func TestPaginationReadinessUsesResponseCompletionOrPageChange(t *testing.T) {
-	if !paginationReady("same", "same", true) || !paginationReady("before", "after", false) || paginationReady("same", "same", false) {
+	if paginationReady("same", "same", true) || !paginationReady("before", "after", true) || paginationReady("before", "after", false) {
 		t.Fatal("pagination readiness is not lifecycle-based")
+	}
+}
+
+func TestDateWindowValidationUsesSameUTCCalendarDates(t *testing.T) {
+	from := time.Date(2025, 12, 31, 23, 30, 0, 0, time.FixedZone("west", -7*60*60))
+	to := time.Date(2026, 1, 1, 8, 15, 0, 0, time.FixedZone("east", 7*60*60))
+	if !validDateWindow(adapters.DateWindow{From: from, To: to}) {
+		t.Fatalf("same normalized calendar date rejected: %v -> %v", from, to)
 	}
 }
 

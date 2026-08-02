@@ -20,6 +20,60 @@ import (
 	"trading-analyze/internal/fetch"
 )
 
+var ErrAmbiguousControl = errors.New("ambiguous HOSE form control")
+
+type controlCandidate struct {
+	ID              string
+	AriaLabel       string
+	Placeholder     string
+	AssociatedLabel string
+	LocalText       string
+}
+
+func chooseControl(controls []controlCandidate, wanted string) (controlCandidate, error) {
+	wanted = normalizeText(wanted)
+	bestScore := 0
+	var matches []controlCandidate
+	for _, control := range controls {
+		score := controlScore(control, wanted)
+		if score == 0 {
+			continue
+		}
+		if score > bestScore {
+			bestScore = score
+			matches = []controlCandidate{control}
+		} else if score == bestScore {
+			matches = append(matches, control)
+		}
+	}
+	if len(matches) == 0 {
+		return controlCandidate{}, fmt.Errorf("HOSE form control not found: %s", wanted)
+	}
+	if len(matches) > 1 {
+		return controlCandidate{}, ErrAmbiguousControl
+	}
+	return matches[0], nil
+}
+
+func controlScore(control controlCandidate, wanted string) int {
+	if normalizeText(control.AriaLabel) == wanted && wanted != "" {
+		return 400
+	}
+	if normalizeText(control.Placeholder) == wanted && wanted != "" {
+		return 390
+	}
+	if normalizeText(control.AssociatedLabel) == wanted && wanted != "" {
+		return 380
+	}
+	if normalizeText(control.LocalText) == wanted && wanted != "" {
+		return 200
+	}
+	if strings.Contains(normalizeText(control.LocalText), wanted) && wanted != "" {
+		return 100
+	}
+	return 0
+}
+
 type DisclosureBrowser interface {
 	Search(context.Context, string, string, adapters.DateWindow, *regexp.Regexp) ([][]byte, error)
 }
@@ -144,6 +198,10 @@ func withinWindow(value time.Time, window adapters.DateWindow) bool {
 	return !valueDate.Before(fromDate) && !valueDate.After(toDate)
 }
 
+func validDateWindow(window adapters.DateWindow) bool {
+	return !calendarDateUTC(window.From).After(calendarDateUTC(window.To))
+}
+
 func calendarDateUTC(value time.Time) time.Time {
 	value = value.UTC()
 	return time.Date(value.Year(), value.Month(), value.Day(), 0, 0, 0, 0, time.UTC)
@@ -158,6 +216,9 @@ func normalizeText(value string) string {
 	value = strings.ToLower(norm.NFD.String(value))
 	var b strings.Builder
 	for _, r := range value {
+		if r == 'đ' {
+			r = 'd'
+		}
 		if unicode.Is(unicode.Mn, r) {
 			continue
 		}
