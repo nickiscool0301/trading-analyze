@@ -20,6 +20,7 @@ import (
 	"trading-analyze/internal/adapters"
 	"trading-analyze/internal/domain"
 	"trading-analyze/internal/fetch"
+	"trading-analyze/internal/logging"
 )
 
 type Fetcher interface {
@@ -39,7 +40,20 @@ func NewHTMLAdapter(fetcher Fetcher, loggers ...*slog.Logger) *HTMLAdapter {
 	return &HTMLAdapter{fetcher: fetcher, logger: logger}
 }
 
-func (a *HTMLAdapter) Discover(ctx context.Context, source domain.Source, issuer domain.Issuer, window adapters.DateWindow) ([]domain.Candidate, error) {
+func (a *HTMLAdapter) Discover(ctx context.Context, source domain.Source, issuer domain.Issuer, window adapters.DateWindow) (items []domain.Candidate, err error) {
+	var adapterLogger *slog.Logger
+	if a != nil {
+		adapterLogger = a.logger
+	}
+	logger := logging.Logger(logging.WithIDs(ctx, logging.IDs{SourceID: source.ID, IssuerID: issuer.ID}), adapterLogger).With("adapter_kind", string(domain.AdapterHTML))
+	logger.Info("adapter discover started")
+	defer func() {
+		if err != nil {
+			logger.Error("adapter discover failed", "error", err)
+		} else {
+			logger.Info("adapter discover completed", "candidate_count", len(items))
+		}
+	}()
 	if a == nil || a.fetcher == nil {
 		return nil, errors.New("nil fetcher")
 	}

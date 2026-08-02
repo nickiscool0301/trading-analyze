@@ -2,8 +2,10 @@ package postgres
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"testing"
 
@@ -36,6 +38,20 @@ func TestAllEmbeddedMigrationsMatchRootMigrations(t *testing.T) {
 		}
 	}
 	sort.Strings(names)
+	embeddedEntries, err := fs.ReadDir(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var embeddedNames []string
+	for _, entry := range embeddedEntries {
+		if filepath.Ext(entry.Name()) == ".sql" {
+			embeddedNames = append(embeddedNames, entry.Name())
+		}
+	}
+	sort.Strings(embeddedNames)
+	if !slices.Equal(names, embeddedNames) {
+		t.Fatalf("migration filename sets differ: root=%v embedded=%v", names, embeddedNames)
+	}
 	for _, name := range names {
 		embedded, err := migrationFiles.ReadFile(filepath.Join("migrations", name))
 		if err != nil {

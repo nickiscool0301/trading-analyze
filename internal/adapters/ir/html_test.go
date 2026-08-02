@@ -1,10 +1,12 @@
 package ir
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -43,6 +45,28 @@ func TestHTMLAdapterDiscoversOnlyReportArtifacts(t *testing.T) {
 	}
 	if items[0].PublishedAt != nil || items[0].Metadata["inferred_period_end"] == nil {
 		t.Fatalf("publication semantics changed: %+v", items[0])
+	}
+}
+
+func TestHTMLAdapterLogsSafeDiscoveryFields(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `<a href="/q.pdf?token=secret">BCTC Q1 2025</a>`)
+	}))
+	defer server.Close()
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	_, err := NewHTMLAdapter(testFetcher{client: server.Client()}, logger).Discover(context.Background(), domain.Source{ID: "source-1", SeedURL: server.URL + "/ir", AdapterKind: domain.AdapterHTML}, domain.Issuer{ID: "issuer-1"}, adapters.DateWindow{From: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), To: time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := logs.String()
+	for _, field := range []string{"source_id=source-1", "issuer_id=issuer-1", "adapter_kind=html", "candidate_count=1"} {
+		if !strings.Contains(text, field) {
+			t.Fatalf("missing %q in %s", field, text)
+		}
+	}
+	if strings.Contains(text, "token") || strings.Contains(text, "secret") {
+		t.Fatalf("secret leaked: %s", text)
 	}
 }
 

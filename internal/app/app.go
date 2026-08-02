@@ -43,11 +43,24 @@ type Operations interface {
 }
 
 type Status struct {
-	Sources      int `json:"sources"`
-	Runs         int `json:"runs"`
-	Documents    int `json:"documents"`
-	CoverageGaps int `json:"coverage_gaps"`
-	ReviewCases  int `json:"review_cases"`
+	Sources         int               `json:"sources"`
+	Runs            int               `json:"runs"`
+	Documents       int               `json:"documents"`
+	CoverageGaps    int               `json:"coverage_gaps"`
+	ReviewCases     int               `json:"review_cases"`
+	SourceFreshness []SourceFreshness `json:"source_freshness"`
+}
+
+type SourceFreshness struct {
+	ID                       string            `json:"id"`
+	Name                     string            `json:"name"`
+	Kind                     domain.SourceKind `json:"kind"`
+	Cadence                  string            `json:"cadence"`
+	LastSuccessfulFinishedAt *time.Time        `json:"last_successful_finished_at,omitempty"`
+	LastAttemptedStartedAt   *time.Time        `json:"last_attempted_started_at,omitempty"`
+	LastAttemptedStatus      domain.RunStatus  `json:"last_attempted_status,omitempty"`
+	Due                      bool              `json:"due"`
+	Stale                    bool              `json:"stale"`
 }
 
 type ReviewFilter struct {

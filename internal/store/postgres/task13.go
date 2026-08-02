@@ -27,6 +27,35 @@ type ReviewFilter struct {
 type StatusCounts struct{ Sources, Runs, Documents, CoverageGaps, ReviewCases int }
 type OrphanCounts struct{ StoredObjects, Publications, Documents, MissingObjects, UnadoptedObjects, Reviews int }
 
+type SourceFreshness struct {
+	ID                       string
+	Name                     string
+	Kind                     domain.SourceKind
+	Cadence                  string
+	LastSuccessfulFinishedAt *time.Time
+	LastAttemptedStartedAt   *time.Time
+	LastAttemptedStatus      domain.RunStatus
+	Due                      bool
+	Stale                    bool
+}
+
+func (r *Repository) SourceFreshness(ctx context.Context, now time.Time) ([]SourceFreshness, error) {
+	rows, err := r.pool.Query(ctx, `SELECT s.id, s.name, s.owner_kind, s.cadence, success.finished_at, attempt.started_at, COALESCE(attempt.status, ''), (success.finished_at IS NULL OR success.finished_at < $1 - CASE WHEN s.owner_kind='issuer_ir' THEN interval '7 days' ELSE interval '1 day' END), (success.finished_at IS NULL OR success.finished_at < $1 - CASE WHEN s.owner_kind='issuer_ir' THEN interval '7 days' ELSE interval '1 day' END) FROM sources s LEFT JOIN LATERAL (SELECT finished_at FROM collection_runs WHERE source_id=s.id AND status='succeeded' ORDER BY finished_at DESC LIMIT 1) success ON true LEFT JOIN LATERAL (SELECT started_at, status FROM collection_runs WHERE source_id=s.id ORDER BY started_at DESC LIMIT 1) attempt ON true WHERE s.enabled ORDER BY s.id`, now.UTC())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []SourceFreshness
+	for rows.Next() {
+		var item SourceFreshness
+		if err := rows.Scan(&item.ID, &item.Name, &item.Kind, &item.Cadence, &item.LastSuccessfulFinishedAt, &item.LastAttemptedStartedAt, &item.LastAttemptedStatus, &item.Due, &item.Stale); err != nil {
+			return nil, err
+		}
+		result = append(result, item)
+	}
+	return result, rows.Err()
+}
+
 func (r *Repository) ActiveSnapshot(ctx context.Context, asOf time.Time) (domain.UniverseSnapshot, error) {
 	var snapshot domain.UniverseSnapshot
 	date := asOf.UTC().Format("2006-01-02")

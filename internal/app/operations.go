@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"strings"
 	"time"
@@ -31,6 +32,9 @@ type VerifiedObjectLister interface {
 }
 type SafeOrphanReconciler interface {
 	ReconcileOrphansWithObjects(context.Context, []string) (OrphanSummary, error)
+}
+type SourceFreshnessRepository interface {
+	SourceFreshness(context.Context, time.Time) ([]SourceFreshness, error)
 }
 
 type OperationsRepository interface {
@@ -86,7 +90,7 @@ func NewOperations(deps OperationsDependencies) *OperationsService {
 	}
 	logger := deps.Logger
 	if logger == nil {
-		logger = slog.Default()
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	return &OperationsService{repo: deps.Repository, collector: deps.Collector, coverage: deps.Coverage, objects: deps.Objects, clock: clock, years: years, logger: logger}
 }
@@ -183,7 +187,7 @@ func (s *OperationsService) Backfill(ctx context.Context, years int, allow bool)
 				return cursorErr
 			}
 			for index, window := range windows {
-				if !cursor.IsZero() && !window.From.Before(cursor) {
+				if !cursor.IsZero() && window.From.After(cursor) {
 					continue
 				}
 				if err := s.run(ctx, snapshot, source, issuer, adapters.DateWindow(window), allow); err != nil {
@@ -262,7 +266,16 @@ func (s *OperationsService) Retry(ctx context.Context, id string) error {
 	return errors.New("source for collection run not found")
 }
 
-func (s *OperationsService) Status(ctx context.Context) (Status, error) { return s.repo.Status(ctx) }
+func (s *OperationsService) Status(ctx context.Context) (Status, error) {
+	status, err := s.repo.Status(ctx)
+	if err != nil {
+		return status, err
+	}
+	if detailed, ok := s.repo.(SourceFreshnessRepository); ok {
+		status.SourceFreshness, err = detailed.SourceFreshness(ctx, s.clock.Now())
+	}
+	return status, err
+}
 func (s *OperationsService) ListReviews(ctx context.Context, filter ReviewFilter) ([]domain.ReviewCase, error) {
 	return s.repo.ReviewList(ctx, filter)
 }

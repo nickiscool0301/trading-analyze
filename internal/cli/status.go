@@ -24,6 +24,11 @@ func newStatusCommand(cfg config.Config, factory AppFactory) *cobra.Command {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(status)
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Sources\t%d\nRuns\t%d\nDocuments\t%d\nCoverage Gaps\t%d\nReview Cases\t%d\n", status.Sources, status.Runs, status.Documents, status.CoverageGaps, status.ReviewCases)
+			for _, source := range status.SourceFreshness {
+				if _, writeErr := fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\tdue=%t\tstale=%t\n", source.ID, source.Name, source.Kind, source.Cadence, source.Due, source.Stale); writeErr != nil {
+					return writeErr
+				}
+			}
 			return err
 		})
 	}}

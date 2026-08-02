@@ -12,6 +12,7 @@ import (
 	"trading-analyze/internal/classify"
 	"trading-analyze/internal/domain"
 	"trading-analyze/internal/fetch"
+	"trading-analyze/internal/logging"
 	"trading-analyze/internal/validate"
 )
 
@@ -30,7 +31,7 @@ type Service struct {
 }
 
 func New(repo Repository, registry AdapterRegistry, classifier Classifier, validator Validator, objects ObjectStore, loggers ...*slog.Logger) *Service {
-	logger := slog.Default()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	if len(loggers) > 0 && loggers[0] != nil {
 		logger = loggers[0]
 	}
@@ -90,6 +91,7 @@ func (s *Service) RunWithOptions(ctx context.Context, source domain.Source, issu
 	if adapter == nil {
 		return summary, ErrInvalidAdapter
 	}
+	ctx = logging.WithIDs(ctx, logging.IDs{RunID: run.ID, SourceID: source.ID, IssuerID: issuer.ID})
 	candidates, err := adapter.Discover(ctx, source, issuer, window)
 	if err != nil {
 		var drift *adapters.ErrSourceDrift

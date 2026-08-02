@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"sort"
 	"time"
@@ -72,7 +73,7 @@ type Reconciler struct {
 }
 
 func New(repo Repository, loggers ...*slog.Logger) *Reconciler {
-	logger := slog.Default()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	if len(loggers) > 0 && loggers[0] != nil {
 		logger = loggers[0]
 	}

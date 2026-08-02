@@ -45,6 +45,14 @@ func (r postgresOperationsRepository) Status(ctx context.Context) (Status, error
 	counts, err := r.repo.Status(ctx)
 	return Status{Sources: counts.Sources, Runs: counts.Runs, Documents: counts.Documents, CoverageGaps: counts.CoverageGaps, ReviewCases: counts.ReviewCases}, err
 }
+func (r postgresOperationsRepository) SourceFreshness(ctx context.Context, now time.Time) ([]SourceFreshness, error) {
+	items, err := r.repo.SourceFreshness(ctx, now)
+	result := make([]SourceFreshness, len(items))
+	for i, item := range items {
+		result[i] = SourceFreshness{ID: item.ID, Name: item.Name, Kind: item.Kind, Cadence: item.Cadence, LastSuccessfulFinishedAt: item.LastSuccessfulFinishedAt, LastAttemptedStartedAt: item.LastAttemptedStartedAt, LastAttemptedStatus: item.LastAttemptedStatus, Due: item.Due, Stale: item.Stale}
+	}
+	return result, err
+}
 func (r postgresOperationsRepository) ReconcileOrphans(ctx context.Context) (OrphanSummary, error) {
 	counts, err := r.repo.ReconcileOrphans(ctx)
 	return OrphanSummary{UnadoptedObjects: counts.StoredObjects, MissingObjects: counts.Documents, Reviews: counts.Publications}, err

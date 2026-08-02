@@ -26,3 +26,13 @@ func TestLoggerRedactsSecretsURLsAndBytes(t *testing.T) {
 		t.Fatalf("log leaked secret: %s", output.String())
 	}
 }
+
+func TestLoggerRedactsCredentialKeyVariants(t *testing.T) {
+	var output bytes.Buffer
+	NewLogger(&output).Info("credentials", "access_token", "access-value", "Authorization", "auth-value", "secret_key", "secret-value")
+	for _, value := range []string{"access-value", "auth-value", "secret-value"} {
+		if strings.Contains(output.String(), value) {
+			t.Fatalf("log leaked %q: %s", value, output.String())
+		}
+	}
+}

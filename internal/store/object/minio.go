@@ -29,7 +29,7 @@ func New(ctx context.Context, cfg config.Config) (*Store, error) {
 }
 
 func NewWithClient(ctx context.Context, client *minio.Client, verifiedBucket, quarantineBucket string) (*Store, error) {
-	store := &Store{client: client, verifiedBucket: verifiedBucket, quarantineBucket: quarantineBucket}
+	store := &Store{client: client, verifiedBucket: verifiedBucket, quarantineBucket: quarantineBucket, listObjects: client.ListObjects}
 	for _, bucket := range []string{verifiedBucket, quarantineBucket} {
 		err := client.MakeBucket(ctx, bucket, minio.MakeBucketOptions{})
 		if err != nil && !bucketExists(ctx, client, bucket) {
@@ -104,15 +104,29 @@ func (s *Store) ListVerified(ctx context.Context, limit int) ([]VerifiedObject, 
 	if limit <= 0 {
 		return nil, errors.New("verified object list limit must be positive")
 	}
+	if s.listObjects == nil {
+		return nil, errors.New("verified object listing is not configured")
+	}
+	listCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	objects := s.listObjects(listCtx, s.verifiedBucket, minio.ListObjectsOptions{Prefix: "sha256/", Recursive: true})
 	result := make([]VerifiedObject, 0, limit)
-	for item := range s.client.ListObjects(ctx, s.verifiedBucket, minio.ListObjectsOptions{Prefix: "sha256/", Recursive: true}) {
+	var listErr error
+	for item := range objects {
 		if item.Err != nil {
-			return nil, item.Err
+			listErr = item.Err
+			cancel()
+			continue
 		}
-		result = append(result, VerifiedObject{Key: item.Key, Size: item.Size})
+		if len(result) < limit {
+			result = append(result, VerifiedObject{Key: item.Key, Size: item.Size})
+		}
 		if len(result) == limit {
-			break
+			cancel()
 		}
+	}
+	if listErr != nil {
+		return nil, listErr
 	}
 	return result, nil
 }

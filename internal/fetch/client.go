@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/time/rate"
 	"trading-analyze/internal/config"
+	"trading-analyze/internal/logging"
 )
 
 type Response struct {
@@ -121,7 +122,7 @@ func New(cfg config.Config, options ...Option) *Client {
 		perHostRPS: rps, perHostConcurrency: 1,
 		maxAttempts: 3, backoff: time.Second, robotsRetryWindow: time.Hour,
 		now: time.Now, hosts: make(map[string]*hostState), robots: make(map[string]robotsEntry), robotsFlights: make(map[string]*robotsFlight), maxRedirects: 10,
-		logger: slog.Default(),
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	defaultHTTPClient := *http.DefaultClient
 	if defaultHTTPClient.Timeout == 0 {
@@ -147,7 +148,8 @@ func (c *Client) Get(ctx context.Context, rawURL string) (Response, error) {
 }
 
 func (c *Client) GetConditional(ctx context.Context, request Request) (Response, error) {
-	c.logger.Debug("fetch started")
+	logger := logging.Logger(ctx, c.logger)
+	logger.Info("fetch started", "url", logging.SafeURL(request.URL))
 	target, err := validateURL(request.URL)
 	if err != nil {
 		return Response{}, err
@@ -162,8 +164,10 @@ func (c *Client) GetConditional(ctx context.Context, request Request) (Response,
 	for attempt := 1; attempt <= c.maxAttempts; attempt++ {
 		response, err := c.doRequest(ctx, target, headers)
 		if err == nil {
+			logger.Info("fetch completed", "url", logging.SafeURL(request.URL), "status", response.StatusCode, "attempt", attempt)
 			return response, nil
 		}
+		logger.Warn("fetch failed", "url", logging.SafeURL(request.URL), "error_class", string(ClassOf(err)), "attempt", attempt)
 		if ClassOf(err) != ErrorTransient || attempt == c.maxAttempts {
 			return Response{}, err
 		}

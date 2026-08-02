@@ -19,6 +19,7 @@ import (
 	"trading-analyze/internal/adapters/ir"
 	"trading-analyze/internal/domain"
 	"trading-analyze/internal/fetch"
+	"trading-analyze/internal/logging"
 )
 
 var ErrAmbiguousControl = errors.New("ambiguous HOSE form control")
@@ -103,7 +104,20 @@ func NewDisclosureAdapter(browser DisclosureBrowser, fetcher Fetcher, loggers ..
 	return &DisclosureAdapter{browser: browser, fetcher: fetcher, logger: logger}
 }
 
-func (a *DisclosureAdapter) Discover(ctx context.Context, source domain.Source, issuer domain.Issuer, window adapters.DateWindow) ([]domain.Candidate, error) {
+func (a *DisclosureAdapter) Discover(ctx context.Context, source domain.Source, issuer domain.Issuer, window adapters.DateWindow) (items []domain.Candidate, err error) {
+	var adapterLogger *slog.Logger
+	if a != nil {
+		adapterLogger = a.logger
+	}
+	logger := logging.Logger(logging.WithIDs(ctx, logging.IDs{SourceID: source.ID, IssuerID: issuer.ID}), adapterLogger).With("adapter_kind", string(domain.AdapterHOSEDisclosures))
+	logger.Info("adapter discover started")
+	defer func() {
+		if err != nil {
+			logger.Error("adapter discover failed", "error", err)
+		} else {
+			logger.Info("adapter discover completed", "candidate_count", len(items))
+		}
+	}()
 	if a == nil || a.browser == nil {
 		return nil, errors.New("nil disclosure browser")
 	}
@@ -134,7 +148,7 @@ func (a *DisclosureAdapter) Discover(ctx context.Context, source domain.Source, 
 		allowed[normalizeHost(host)] = true
 	}
 	seen := map[string]bool{}
-	items := make([]domain.Candidate, 0)
+	items = make([]domain.Candidate, 0)
 	for _, record := range records {
 		if normalizeTicker(record.Ticker) != normalizeTicker(issuer.Ticker) || !withinWindow(record.Date, window) || !ir.HasFinancialStatementToken(record.Title) {
 			continue

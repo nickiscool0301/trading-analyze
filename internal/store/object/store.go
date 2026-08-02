@@ -1,11 +1,15 @@
 package object
 
-import "github.com/minio/minio-go/v7"
+import (
+	"context"
+	"github.com/minio/minio-go/v7"
+)
 
 type Store struct {
 	client           *minio.Client
 	verifiedBucket   string
 	quarantineBucket string
+	listObjects      func(context.Context, string, minio.ListObjectsOptions) <-chan minio.ObjectInfo
 }
 
 type VerifiedObject struct {

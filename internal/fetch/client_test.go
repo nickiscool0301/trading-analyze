@@ -1,10 +1,12 @@
 package fetch
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -35,6 +37,21 @@ func TestClientRetriesTemporaryServerFailure(t *testing.T) {
 	defer response.Body.Close()
 	if calls.Load() != 2 {
 		t.Fatalf("calls = %d", calls.Load())
+	}
+}
+
+func TestClientLogsRedactedURLAndStatus(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }))
+	defer server.Close()
+	var logs bytes.Buffer
+	client := newTestClient(server.Client(), WithRobotsDisabled(), WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	_, _ = client.Get(context.Background(), server.URL+"/report?token=secret&password=pw")
+	text := logs.String()
+	if !strings.Contains(text, "fetch started") || !strings.Contains(text, "error_class=gone") {
+		t.Fatalf("missing fetch fields: %s", text)
+	}
+	if strings.Contains(text, "token") || strings.Contains(text, "secret") || strings.Contains(text, "password") || strings.Contains(text, "pw") {
+		t.Fatalf("fetch log leaked query secret: %s", text)
 	}
 }
 

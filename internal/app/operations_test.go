@@ -52,6 +52,18 @@ func TestOperationsRetryCreatesNewRunFromFailedScope(t *testing.T) {
 	}
 }
 
+func TestStatusIncludesStablePerSourceFreshness(t *testing.T) {
+	repo := &freshnessOperationsRepository{fakeOperationsRepository: &fakeOperationsRepository{}}
+	service := NewOperations(OperationsDependencies{Repository: repo, Collector: &fakeCollector{}, Clock: fixedClock{time.Now()}})
+	status, err := service.Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(status.SourceFreshness) != 1 || status.SourceFreshness[0].ID != "hose" || !status.SourceFreshness[0].Due || !status.SourceFreshness[0].Stale {
+		t.Fatalf("status = %+v", status)
+	}
+}
+
 type fixedClock struct{ now time.Time }
 
 func (c fixedClock) Now() time.Time { return c.now }
@@ -74,6 +86,12 @@ type fakeOperationsRepository struct {
 	snapshot domain.UniverseSnapshot
 	sources  []domain.Source
 	runs     map[string]domain.CollectionRun
+}
+
+type freshnessOperationsRepository struct{ *fakeOperationsRepository }
+
+func (f *freshnessOperationsRepository) SourceFreshness(context.Context, time.Time) ([]SourceFreshness, error) {
+	return []SourceFreshness{{ID: "hose", Due: true, Stale: true}}, nil
 }
 
 func (f *fakeOperationsRepository) ActiveSnapshot(context.Context, time.Time) (domain.UniverseSnapshot, error) {
