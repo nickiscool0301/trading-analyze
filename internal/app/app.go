@@ -57,9 +57,9 @@ type SourceFreshness struct {
 	Kind                     domain.SourceKind `json:"kind"`
 	Cadence                  string            `json:"cadence"`
 	Enabled                  bool              `json:"enabled"`
-	LastSuccessfulFinishedAt *time.Time        `json:"last_successful_finished_at,omitempty"`
-	LastAttemptedStartedAt   *time.Time        `json:"last_attempted_started_at,omitempty"`
-	LastAttemptedStatus      domain.RunStatus  `json:"last_attempted_status,omitempty"`
+	LastSuccessfulFinishedAt *time.Time        `json:"last_successful_finished_at"`
+	LastAttemptedStartedAt   *time.Time        `json:"last_attempted_started_at"`
+	LastAttemptedStatus      domain.RunStatus  `json:"last_attempted_status"`
 	Due                      bool              `json:"due"`
 	Stale                    bool              `json:"stale"`
 }

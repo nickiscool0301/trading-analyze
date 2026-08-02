@@ -71,6 +71,52 @@ func TestStatusCommandInvokesInjectedOperation(t *testing.T) {
 	}
 }
 
+func TestStatusTextIncludesDeterministicFreshnessColumns(t *testing.T) {
+	finished := time.Date(2026, 8, 1, 12, 34, 56, 0, time.UTC)
+	attempted := time.Date(2026, 8, 2, 1, 2, 3, 0, time.UTC)
+	ops := &fakeCLIOperations{status: app.Status{
+		Sources: 1,
+		SourceFreshness: []app.SourceFreshness{{
+			ID: "hose", Name: "HOSE", Kind: domain.SourceExchange, Cadence: "daily", Enabled: true,
+			LastSuccessfulFinishedAt: &finished, LastAttemptedStartedAt: &attempted,
+			LastAttemptedStatus: domain.RunFailed, Due: true, Stale: true,
+		}},
+	}}
+	root := NewRootWithApp(config.Config{}, func(context.Context, config.Config) (*app.App, func() error, error) {
+		return &app.App{Operations: ops}, func() error { return nil }, nil
+	})
+	root.SetArgs([]string{"status"})
+	var output strings.Builder
+	root.SetOut(&output)
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	want := "Sources\t1\nRuns\t0\nDocuments\t0\nCoverage Gaps\t0\nReview Cases\t0\nhose\tHOSE\texchange\tdaily\tenabled=true\tlast_success=2026-08-01T12:34:56Z\tlast_attempt=2026-08-02T01:02:03Z\tlast_attempt_status=failed\tdue=true\tstale=true\n"
+	if output.String() != want {
+		t.Fatalf("output=%q want=%q", output.String(), want)
+	}
+}
+
+func TestStatusJSONIncludesEquivalentFreshnessFields(t *testing.T) {
+	ops := &fakeCLIOperations{status: app.Status{SourceFreshness: []app.SourceFreshness{{
+		ID: "ir", Name: "Issuer IR", Kind: domain.SourceIssuerIR, Cadence: "weekly", Enabled: false,
+		Due: false, Stale: false,
+	}}}}
+	root := NewRootWithApp(config.Config{}, func(context.Context, config.Config) (*app.App, func() error, error) {
+		return &app.App{Operations: ops}, func() error { return nil }, nil
+	})
+	root.SetArgs([]string{"status", "--json"})
+	var output strings.Builder
+	root.SetOut(&output)
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"sources":0,"runs":0,"documents":0,"coverage_gaps":0,"review_cases":0,"source_freshness":[{"id":"ir","name":"Issuer IR","kind":"issuer_ir","cadence":"weekly","enabled":false,"last_successful_finished_at":null,"last_attempted_started_at":null,"last_attempted_status":"","due":false,"stale":false}]}` + "\n"
+	if output.String() != want {
+		t.Fatalf("output=%q want=%q", output.String(), want)
+	}
+}
+
 func TestReviewListPassesSourceAndTickerFilters(t *testing.T) {
 	ops := &fakeCLIOperations{}
 	root := NewRootWithApp(config.Config{}, func(context.Context, config.Config) (*app.App, func() error, error) {
