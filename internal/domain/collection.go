@@ -48,15 +48,16 @@ const (
 )
 
 type RunSummary struct {
-	Discovered      int
-	Fetched         int
-	Verified        int
-	Deduplicated    int
-	Rejected        int
-	Quarantined     int
-	ReviewCases     int
-	NewObjects      int
-	NewPublications int
+	Discovered        int
+	Fetched           int
+	Verified          int
+	Deduplicated      int
+	Rejected          int
+	Quarantined       int
+	ReviewCases       int
+	NewObjects        int
+	NewPublications   int
+	AllowNoncanonical bool `json:"allow_noncanonical"`
 }
 
 type CandidateRecord struct {

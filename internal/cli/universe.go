@@ -8,13 +8,10 @@ import (
 	"os"
 	"time"
 
+	"trading-analyze/internal/app"
 	"trading-analyze/internal/config"
 	"trading-analyze/internal/domain"
-	"trading-analyze/internal/fetch"
-	"trading-analyze/internal/store/object"
-	"trading-analyze/internal/store/postgres"
 	"trading-analyze/internal/universe"
-	"trading-analyze/internal/validate"
 
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
@@ -29,27 +26,27 @@ type UniverseServiceFactory func(config.Config) (UniverseSyncService, io.Closer,
 func productionUniverseFactory(cfg config.Config) (UniverseSyncService, io.Closer, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	pool, err := postgres.Open(ctx, cfg)
+	application, closeApp, err := app.Build(ctx, cfg)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open PostgreSQL: %w", err)
+		return nil, closeFunc(closeApp), err
 	}
-	if err := postgres.Migrate(ctx, pool); err != nil {
-		pool.Close()
-		return nil, nil, fmt.Errorf("migrate PostgreSQL: %w", err)
+	if application == nil || application.Universe == nil {
+		if closeApp != nil {
+			_ = closeApp()
+		}
+		return nil, nil, app.ErrNotConfigured
 	}
-	objects, err := object.New(ctx, cfg)
-	if err != nil {
-		pool.Close()
-		return nil, nil, fmt.Errorf("open object store: %w", err)
-	}
-	validator := validate.New(cfg.MaxDocumentBytes, validate.NewClamAV(cfg.ClamAVAddress, 30*time.Second))
-	service := universe.New(fetch.New(cfg), validator, objects, postgres.New(pool))
-	return service, closeFunc(func() error { pool.Close(); return nil }), nil
+	return application.Universe, closeFunc(closeApp), nil
 }
 
 type closeFunc func() error
 
-func (f closeFunc) Close() error { return f() }
+func (f closeFunc) Close() error {
+	if f == nil {
+		return nil
+	}
+	return f()
+}
 
 func NewRootWithUniverseFactory(cfg config.Config, factory UniverseServiceFactory) *cobra.Command {
 	root := &cobra.Command{Use: "collector", Short: "Collect VN30 financial reports", SilenceUsage: true}
@@ -58,6 +55,14 @@ func NewRootWithUniverseFactory(cfg config.Config, factory UniverseServiceFactor
 }
 
 func newUniverseCommand(cfg config.Config, factory UniverseServiceFactory) *cobra.Command {
+	return newUniverseCommandContext(cfg, func(_ context.Context, cfg config.Config) (UniverseSyncService, io.Closer, error) {
+		return factory(cfg)
+	})
+}
+
+type ContextUniverseServiceFactory func(context.Context, config.Config) (UniverseSyncService, io.Closer, error)
+
+func newUniverseCommandContext(cfg config.Config, factory ContextUniverseServiceFactory) *cobra.Command {
 	var file string
 	var allowNoncanonical bool
 	cmd := &cobra.Command{Use: "universe", Short: "Manage VN30 universe snapshots"}
@@ -82,7 +87,7 @@ func newUniverseCommand(cfg config.Config, factory UniverseServiceFactory) *cobr
 			if factory == nil {
 				return errors.New("universe sync dependencies are not configured")
 			}
-			service, closer, err := factory(cfg)
+			service, closer, err := factory(cmd.Context(), cfg)
 			if err != nil {
 				if closer != nil {
 					return fmt.Errorf("create universe sync service: %w", errors.Join(err, closer.Close()))

@@ -4,6 +4,7 @@ go 1.24
 
 require (
 	github.com/minio/minio-go/v7 v7.0.95
+	github.com/robfig/cron/v3 v3.0.1
 	github.com/spf13/cobra v1.9.1
 	github.com/temoto/robotstxt v1.1.2
 	github.com/testcontainers/testcontainers-go/modules/minio v0.38.0

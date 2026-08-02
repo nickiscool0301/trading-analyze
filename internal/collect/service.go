@@ -32,6 +32,24 @@ func New(repo Repository, registry AdapterRegistry, classifier Classifier, valid
 }
 
 func (s *Service) Run(ctx context.Context, source domain.Source, issuer domain.Issuer, window adapters.DateWindow) (summary domain.RunSummary, runErr error) {
+	return s.RunWithOptions(ctx, source, issuer, window, RunOptions{})
+}
+
+type RunOptions struct{ AllowNoncanonical bool }
+
+func (s *Service) RunForSnapshot(ctx context.Context, snapshot domain.UniverseSnapshot, source domain.Source, issuer domain.Issuer, window adapters.DateWindow, options RunOptions) (domain.RunSummary, error) {
+	if err := RequireCanonical(snapshot, options.AllowNoncanonical); err != nil {
+		return domain.RunSummary{}, err
+	}
+	if err := ValidateIssuerSelection(issuer.Ticker, snapshot.Members); err != nil {
+		return domain.RunSummary{}, err
+	}
+	return s.RunWithOptions(ctx, source, issuer, window, options)
+}
+
+// RunWithOptions records explicit development overrides in the durable run summary.
+func (s *Service) RunWithOptions(ctx context.Context, source domain.Source, issuer domain.Issuer, window adapters.DateWindow, options RunOptions) (summary domain.RunSummary, runErr error) {
+	summary.AllowNoncanonical = options.AllowNoncanonical
 	run, err := s.repo.StartRun(ctx, source, issuer, window)
 	if err != nil {
 		return summary, err
