@@ -11,13 +11,14 @@ import (
 )
 
 type ErrSourceDrift struct {
-	Fingerprint string
-	HTMLBytes   int
-	Reason      string
+	Fingerprint      string
+	HTMLBytes        int
+	FingerprintError string
+	Reason           string
 }
 
 func (e *ErrSourceDrift) Error() string {
-	return fmt.Sprintf("source drift: %s (html_sha256=%s html_bytes=%d)", e.Reason, e.Fingerprint, e.HTMLBytes)
+	return fmt.Sprintf("source drift: %s (html_sha256=%s html_bytes=%d fingerprint_error=%s)", e.Reason, e.Fingerprint, e.HTMLBytes, e.FingerprintError)
 }
 
 type DateWindow struct {

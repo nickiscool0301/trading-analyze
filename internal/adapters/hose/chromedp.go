@@ -18,9 +18,8 @@ import (
 )
 
 type ChromedpBrowser struct {
-	Timeout      time.Duration
-	MaxPages     int
-	IdleDuration time.Duration
+	Timeout  time.Duration
+	MaxPages int
 }
 
 func (b ChromedpBrowser) Search(ctx context.Context, seedURL, ticker string, window adapters.DateWindow, pattern *regexp.Regexp) ([][]byte, error) {
@@ -45,10 +44,18 @@ func (b ChromedpBrowser) Search(ctx context.Context, seedURL, ticker string, win
 	defer cleanupCancel()
 	defer func() { _ = capture.stop(cleanupCtx) }()
 
-	if err := chromedp.Run(browserCtx, denyDownloads(), network.Enable(), chromedp.Navigate(seed.String()), chromedp.WaitReady("body"), fillSearchForm(ticker, window)); err != nil {
+	if err := chromedp.Run(browserCtx, denyDownloads(), network.Enable(), chromedp.Navigate(seed.String()), chromedp.WaitReady("body")); err != nil {
 		return nil, err
 	}
-	if err := waitForIdle(browserCtx, b.idle()); err != nil {
+	initialSignature, err := pageSignature(browserCtx)
+	if err != nil {
+		return nil, err
+	}
+	initialCompleted := capture.completedCount()
+	if err := chromedp.Run(browserCtx, fillSearchForm(ticker, window)); err != nil {
+		return nil, err
+	}
+	if err := waitForPageLifecycle(browserCtx, initialSignature, capture, initialCompleted); err != nil {
 		return nil, err
 	}
 	seenPages := map[string]bool{}
@@ -61,6 +68,7 @@ func (b ChromedpBrowser) Search(ctx context.Context, seedURL, ticker string, win
 			break
 		}
 		seenPages[signature] = true
+		completedBeforeClick := capture.completedCount()
 		clicked, err := clickNextPage(browserCtx)
 		if err != nil || !clicked {
 			if err != nil {
@@ -68,7 +76,7 @@ func (b ChromedpBrowser) Search(ctx context.Context, seedURL, ticker string, win
 			}
 			break
 		}
-		if err := waitForIdle(browserCtx, b.idle()); err != nil {
+		if err := waitForPageLifecycle(browserCtx, signature, capture, completedBeforeClick); err != nil {
 			return nil, err
 		}
 	}
@@ -102,12 +110,6 @@ func (b ChromedpBrowser) timeout() time.Duration {
 	}
 	return 30 * time.Second
 }
-func (b ChromedpBrowser) idle() time.Duration {
-	if b.IdleDuration > 0 {
-		return b.IdleDuration
-	}
-	return 500 * time.Millisecond
-}
 func (b ChromedpBrowser) maxPages() int {
 	if b.MaxPages > 0 && b.MaxPages < 100 {
 		return b.MaxPages
@@ -116,15 +118,27 @@ func (b ChromedpBrowser) maxPages() int {
 }
 
 func fillSearchForm(ticker string, window adapters.DateWindow) chromedp.Action {
-	return chromedp.Evaluate(fmt.Sprintf(`(() => {
+	return chromedp.Evaluate(fmt.Sprintf(searchControlScript(), ticker, window.From.Format("02/01/2006"), window.To.Format("02/01/2006")), nil)
+}
+
+func searchControlScript() string {
+	return `(() => {
   const norm = v => (v || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const bounded = el => [el.getAttribute("aria-label"), el.getAttribute("placeholder"), el.getAttribute("name"), el.getAttribute("id"), el.labels && [...el.labels].map(x => x.textContent).join(" "), el.parentElement && el.parentElement.innerText.slice(0, 256), el.previousElementSibling && el.previousElementSibling.textContent, el.nextElementSibling && el.nextElementSibling.textContent].join(" ");
   const controls = [...document.querySelectorAll("input,select,textarea")];
-  const find = wanted => controls.find(el => [el.getAttribute("aria-label"), el.getAttribute("placeholder"), el.getAttribute("name"), el.getAttribute("id"), el.labels && [...el.labels].map(x => x.textContent).join(" ")].some(v => norm(v).includes(wanted)));
-  const set = (el, value) => { if (!el) throw new Error("HOSE search control missing"); const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set; setter.call(el, value); el.dispatchEvent(new Event("input", {bubbles:true})); el.dispatchEvent(new Event("change", {bubbles:true})); };
+  const find = wanted => controls.find(el => norm(bounded(el)).includes(wanted));
+  const set = (el, value) => {
+    if (!el) throw new Error("HOSE search control missing");
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, "value").set;
+    setter.call(el, value);
+    el.dispatchEvent(new Event("input", {bubbles:true}));
+    el.dispatchEvent(new Event("change", {bubbles:true}));
+  };
   set(find("ma chung khoan"), %q); set(find("tu ngay"), %q); set(find("den ngay"), %q);
   const button = [...document.querySelectorAll("button,input[type=submit],[role=button]")].find(el => [norm(el.textContent), norm(el.getAttribute("aria-label")), norm(el.value)].some(v => v === "xem ket qua" || v === "tim kiem"));
   if (!button) throw new Error("HOSE search submit control missing"); button.click();
-})()`, ticker, window.From.Format("02/01/2006"), window.To.Format("02/01/2006")), nil)
+})()`
 }
 
 func pageSignature(ctx context.Context) (string, error) {
@@ -148,14 +162,26 @@ func clickNextPage(ctx context.Context) (bool, error) {
 	return clicked, nil
 }
 
-func waitForIdle(ctx context.Context, duration time.Duration) error {
-	timer := time.NewTimer(duration)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+func paginationReady(before, after string, matchingResponseComplete bool) bool {
+	return matchingResponseComplete || before != after
+}
+
+func waitForPageLifecycle(ctx context.Context, before string, capture *jsonCapture, completedBefore uint64) error {
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		signature, err := pageSignature(ctx)
+		if err != nil {
+			return err
+		}
+		if paginationReady(before, signature, capture.completedCount() > completedBefore) {
+			return nil
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 }
 
@@ -182,6 +208,7 @@ type jsonCapture struct {
 	bodies    map[string][]byte
 	errors    map[string]string
 	active    int
+	completed uint64
 	accepting bool
 	done      chan struct{}
 	doneOnce  sync.Once
@@ -229,12 +256,21 @@ func (c *jsonCapture) finished(id string, get func() ([]byte, error)) {
 		defer c.mu.Unlock()
 		if err != nil {
 			c.errors[id] = err.Error()
-		} else if json.Valid(body) {
+		} else if !json.Valid(body) {
+			c.errors[id] = "malformed JSON response"
+		} else {
 			c.bodies[id] = body
 		}
+		c.completed++
 		c.active--
 		c.closeWhenReady()
 	}()
+}
+
+func (c *jsonCapture) completedCount() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.completed
 }
 func (c *jsonCapture) failed(id string, err error) {
 	c.mu.Lock()

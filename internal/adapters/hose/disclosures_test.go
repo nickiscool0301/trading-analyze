@@ -50,6 +50,12 @@ func TestDisclosureAdapterFindsTickerReportsInWindow(t *testing.T) {
 		if _, leaked := item.Metadata["artifact_response_url"]; leaked {
 			t.Fatalf("private endpoint metadata leaked into candidate: %+v", item)
 		}
+		if item.PublishedAt == nil || item.PublishedAt.Location() != time.UTC {
+			t.Fatalf("published timestamp = %v", item.PublishedAt)
+		}
+	}
+	if !items[0].PublishedAt.Equal(time.Date(2025, 3, 31, 3, 0, 0, 0, time.UTC)) {
+		t.Fatalf("published timestamp = %v", items[0].PublishedAt)
 	}
 }
 
@@ -115,6 +121,38 @@ func TestSearchInputHelpersNormalizeVietnameseControls(t *testing.T) {
 	}
 }
 
+func TestHOSEWindowUsesInclusiveUTCCalendarDates(t *testing.T) {
+	value := time.Date(2025, 12, 31, 23, 30, 0, 0, time.FixedZone("ICT", 7*60*60))
+	window := adapters.DateWindow{From: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), To: time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC)}
+	if !withinWindow(value, window) {
+		t.Fatalf("Dec 31 record excluded from inclusive window: %v", value)
+	}
+}
+
+func TestSearchControlScriptSetsAllFormControlTypesAndNearbyText(t *testing.T) {
+	script := searchControlScript()
+	for _, fragment := range []string{"HTMLInputElement", "HTMLTextAreaElement", "HTMLSelectElement", "parentElement", "previousElementSibling", "nextElementSibling", "input", "change"} {
+		if !strings.Contains(script, fragment) {
+			t.Fatalf("control script missing %q", fragment)
+		}
+	}
+}
+
+func TestPaginationReadinessUsesResponseCompletionOrPageChange(t *testing.T) {
+	if !paginationReady("same", "same", true) || !paginationReady("before", "after", false) || paginationReady("same", "same", false) {
+		t.Fatal("pagination readiness is not lifecycle-based")
+	}
+}
+
+func TestSourceDriftPreservesHTMLFingerprintError(t *testing.T) {
+	browser := &browserStub{jsonBodies: [][]byte{[]byte(`{"items":[]}`)}, htmlErr: errors.New("renderer closed")}
+	_, err := NewDisclosureAdapter(browser, fetcherStub{}).Discover(context.Background(), disclosureSource(), domain.Issuer{Ticker: "HPG"}, fullWindow())
+	var drift *ErrSourceDrift
+	if !errors.As(err, &drift) || drift.FingerprintError != "renderer closed" {
+		t.Fatalf("err=%v", err)
+	}
+}
+
 func disclosureSource() domain.Source {
 	return domain.Source{ID: "hose-disclosures", SeedURL: "https://www.hsx.vn/vi/quy-dinh-hose/cong-bo-thong-tin", AllowedArtifactHosts: []string{"staticfile.hsx.vn"}}
 }
@@ -152,13 +190,14 @@ type browserStub struct {
 	gotTicker  string
 	gotFrom    string
 	gotTo      string
+	htmlErr    error
 }
 
 func (b *browserStub) Search(_ context.Context, _, ticker string, _ adapters.DateWindow, _ *regexp.Regexp) ([][]byte, error) {
 	b.gotTicker = ticker
 	return b.jsonBodies, nil
 }
-func (b *browserStub) HTML(_ context.Context, _ string) (string, error) { return b.html, nil }
+func (b *browserStub) HTML(_ context.Context, _ string) (string, error) { return b.html, b.htmlErr }
 
 type fetcherStub struct{}
 

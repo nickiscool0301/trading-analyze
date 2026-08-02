@@ -28,3 +28,21 @@ CGO_ENABLED=0 go test -mod=readonly ./...                       PASS
 git diff --check                                               PASS
 ```
 
+## Review Fixes
+
+- Review-fix base commit: `95c6ab4`.
+- Candidates now carry parsed `PublishedAt` values as stable UTC timestamps.
+- Matching response bodies preserve malformed JSON as ordered capture errors rather than silently becoming source drift.
+- Form control discovery includes bounded parent/adjacent text and sets input, textarea, and select values through type-specific setters with input/change events.
+- Pagination waits on matching-response completion or page-signature change, with context bounds and existing cap/cycle protection.
+- Date windows compare inclusive UTC calendar dates, so records on Dec 31 pass a Dec 31 midnight upper bound.
+- Added `internal/adapters/composition.NewRegistry` production wiring and resolution coverage for `domain.AdapterHOSEDisclosures`.
+- HTML fingerprint retrieval failures are carried explicitly in `ErrSourceDrift`.
+
+## Review Verification
+
+```text
+go test -race ./internal/adapters/hose ./internal/adapters/composition ./internal/collect -v  PASS
+CGO_ENABLED=0 go test -mod=readonly ./...                                          PASS
+git diff --check                                                                    PASS
+```

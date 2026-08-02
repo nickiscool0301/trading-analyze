@@ -88,7 +88,8 @@ func (a *DisclosureAdapter) Discover(ctx context.Context, source domain.Source, 
 			continue
 		}
 		seen[artifactURL] = true
-		items = append(items, domain.Candidate{SourceID: source.ID, IssuerID: issuer.ID, LandingURL: source.SeedURL, ArtifactURL: artifactURL, OriginalTitle: record.Title, Metadata: map[string]any{"published_at": record.Date.UTC().Format(time.RFC3339)}})
+		publishedAt := record.Date.UTC()
+		items = append(items, domain.Candidate{SourceID: source.ID, IssuerID: issuer.ID, PublishedAt: &publishedAt, LandingURL: source.SeedURL, ArtifactURL: artifactURL, OriginalTitle: record.Title, Metadata: map[string]any{"published_at": publishedAt.Format(time.RFC3339)}})
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ArtifactURL < items[j].ArtifactURL })
 	return items, nil
@@ -107,10 +108,20 @@ func (a *DisclosureAdapter) Fetch(ctx context.Context, candidate domain.Candidat
 
 func (a *DisclosureAdapter) sourceDrift(ctx context.Context, seed, reason string) error {
 	html := ""
+	fingerprintError := "HTML fingerprint unavailable"
 	if provider, ok := a.browser.(htmlProvider); ok {
-		html, _ = provider.HTML(ctx, seed)
+		fingerprintError = ""
+		var err error
+		html, err = provider.HTML(ctx, seed)
+		if err != nil {
+			fingerprintError = err.Error()
+			html = ""
+		}
 	}
 	sum := sha256.Sum256([]byte(html))
+	if fingerprintError != "" {
+		return &ErrSourceDrift{FingerprintError: fingerprintError, Reason: reason}
+	}
 	return &ErrSourceDrift{Fingerprint: hex.EncodeToString(sum[:]), HTMLBytes: len(html), Reason: reason}
 }
 
@@ -124,8 +135,18 @@ func parseHOSEDate(raw string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("unsupported HOSE date %q", raw)
 }
 
+// withinWindow compares inclusive UTC calendar dates, not instants. This keeps a
+// Dec 31 publication inside a window whose To value is Dec 31 at midnight.
 func withinWindow(value time.Time, window adapters.DateWindow) bool {
-	return !value.Before(window.From) && !value.After(window.To)
+	valueDate := calendarDateUTC(value)
+	fromDate := calendarDateUTC(window.From)
+	toDate := calendarDateUTC(window.To)
+	return !valueDate.Before(fromDate) && !valueDate.After(toDate)
+}
+
+func calendarDateUTC(value time.Time) time.Time {
+	value = value.UTC()
+	return time.Date(value.Year(), value.Month(), value.Day(), 0, 0, 0, 0, time.UTC)
 }
 func normalizeTicker(value string) string { return strings.ToUpper(strings.TrimSpace(value)) }
 func sameExactValue(a, b string) bool     { return normalizeTicker(a) == normalizeTicker(b) }
