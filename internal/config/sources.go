@@ -154,7 +154,12 @@ func normalizeSource(raw sourceInput) (domain.Source, error) {
 
 func normalizeHost(host string) (string, error) {
 	host = strings.TrimSpace(host)
-	host = strings.TrimRight(host, ".")
+	if strings.HasSuffix(host, ".") {
+		host = strings.TrimSuffix(host, ".")
+		if strings.HasSuffix(host, ".") {
+			return "", fmt.Errorf("invalid DNS host %q", host)
+		}
+	}
 	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 		host = host[1 : len(host)-1]
 	}

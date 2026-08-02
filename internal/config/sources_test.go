@@ -85,6 +85,7 @@ func TestNormalizeHostCanonicalizesAndRejectsInvalidHostForms(t *testing.T) {
 		{name: "ipv4", in: "192.0.2.1.", want: "192.0.2.1"},
 		{name: "ipv6", in: "2001:db8::1", want: "2001:db8::1"},
 		{name: "unicode", in: "bücher.example.", want: "xn--bcher-kva.example"},
+		{name: "multiple trailing dots", in: "bücher.example..", err: true},
 		{name: "public suffix", in: "com.vn", err: true},
 		{name: "invalid", in: "bad host", err: true},
 	}

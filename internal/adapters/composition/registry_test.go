@@ -16,7 +16,10 @@ import (
 )
 
 func TestNewRegistryResolvesHOSEDisclosureAdapter(t *testing.T) {
-	registry := NewRegistryWithDependencies(Dependencies{DisclosureBrowser: browserStub{}, Fetcher: fetcherStub{}, Renderer: rendererStub{}})
+	registry, err := NewRegistry(Dependencies{DisclosureBrowser: browserStub{}, Fetcher: fetcherStub{}, Renderer: rendererStub{}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		kind domain.AdapterKind
 		want any
@@ -47,6 +50,24 @@ func TestNewRegistryResolvesHOSEDisclosureAdapter(t *testing.T) {
 	}
 	if _, err := registry.For(domain.AdapterKind("unknown")); !errors.Is(err, adapters.ErrUnknownAdapter) {
 		t.Fatalf("unknown adapter error = %v", err)
+	}
+}
+
+func TestNewRegistryRejectsMissingDependency(t *testing.T) {
+	if _, err := NewRegistry(Dependencies{DisclosureBrowser: browserStub{}, Fetcher: fetcherStub{}}); err == nil {
+		t.Fatal("registry accepted missing IR renderer")
+	}
+}
+
+func TestNewHOSERegistryDoesNotAdvertiseUnavailableIRAdapters(t *testing.T) {
+	registry := NewHOSERegistry(browserStub{}, fetcherStub{})
+	if _, err := registry.For(domain.AdapterHOSEDisclosures); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []domain.AdapterKind{domain.AdapterHTML, domain.AdapterBrowser} {
+		if _, err := registry.For(kind); !errors.Is(err, adapters.ErrUnknownAdapter) {
+			t.Fatalf("kind=%s err=%v, want unknown adapter", kind, err)
+		}
 	}
 }
 
