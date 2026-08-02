@@ -27,4 +27,20 @@ Exact dependencies:
 ## Concerns
 
 - Unit tests do not launch Chrome or use live network access by design. Renderer behavior is covered through the `Renderer` boundary stub; a Chrome/container integration test remains outside Task 7.
-- Date extraction treats year-only and quarter-year references as December 31 of the year; links without a recognizable date remain eligible for the caller's review flow.
+
+## Review Fixes
+
+- Review-fix base commit: `70b142e`; final fix commit is returned with the task status.
+- `CaptureJSON` records matching request IDs, calls `GetResponseBody` only after `EventLoadingFinished`, waits for all capture goroutines, and returns deterministically sorted capture/load errors.
+- Seed and resolved artifact URLs require HTTP(S), a host, and no userinfo; browser validation occurs before renderer navigation.
+- Classification includes only bounded nearest-container text plus the anchor/path, while `OriginalTitle` remains anchor text. Financial tokens use boundaries, so `ABCTC` is excluded.
+- Quarter references map Q1/Q2/Q3/Q4 to March 31/June 30/September 30/December 31 for filtering and `inferred_period_end` metadata. `PublishedAt` remains nil because these are inferred report period ends, not publication timestamps. Year-only references remain December 31 inference; undated links remain eligible.
+- Browser candidates now fingerprint rendered HTML with SHA-256.
+- Chrome download denial is applied through `Browser.setDownloadBehavior` against the fresh browser context before navigation, in addition to isolation and password-manager/autofill/credential-service flags.
+
+## Review Verification
+
+```text
+go test -race ./internal/adapters/... -v       PASS
+CGO_ENABLED=0 go test -mod=readonly ./...      PASS
+```

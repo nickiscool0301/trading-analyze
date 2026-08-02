@@ -41,8 +41,57 @@ func TestHTMLAdapterDiscoversOnlyReportArtifacts(t *testing.T) {
 	if items[0].Metadata["page_sha256"] != fixtureSHA(t, "static-report-page.html") {
 		t.Fatalf("missing page fingerprint: %+v", items[0].Metadata)
 	}
-	if items[0].PublishedAt == nil || items[0].PublishedAt.Year() != 2025 {
-		t.Fatalf("missing publication date: %+v", items[0])
+	if items[0].PublishedAt != nil || items[0].Metadata["inferred_period_end"] == nil {
+		t.Fatalf("publication semantics changed: %+v", items[0])
+	}
+}
+
+func TestHTMLAdapterRejectsUnsafeSeedAndArtifactURLs(t *testing.T) {
+	for _, seed := range []string{"ftp://example.test/ir", "https://user:pass@example.test/ir", "://bad"} {
+		_, err := NewHTMLAdapter(testFetcher{client: http.DefaultClient}).Discover(context.Background(), domain.Source{SeedURL: seed}, domain.Issuer{}, adapters.DateWindow{})
+		if err == nil {
+			t.Fatalf("seed %q was accepted", seed)
+		}
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `<a href="ftp://example.test/BCTC-2025.pdf">BCTC 2025</a><a href="https://u:p@example.test/BCTC-2025.pdf">BCTC 2025</a><a href="//example.test/BCTC-2025.pdf">BCTC 2025</a>`)
+	}))
+	defer server.Close()
+	items, err := NewHTMLAdapter(testFetcher{client: server.Client()}).Discover(context.Background(), domain.Source{SeedURL: server.URL + "/ir"}, domain.Issuer{}, adapters.DateWindow{From: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), To: time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("unsafe artifacts accepted: %+v", items)
+	}
+}
+
+func TestHTMLAdapterUsesBoundedContainerTextAndFinancialTokenBoundaries(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `<main>Annual page context BCTC but unrelated</main><ul><li>Báo cáo tài chính quý 1 2025 <a href="/q1.pdf">Download</a></li><li>ABCTC 2025 <a href="/bad.pdf">Download</a></li></ul>`)
+	}))
+	defer server.Close()
+	items, err := NewHTMLAdapter(testFetcher{client: server.Client()}).Discover(context.Background(), domain.Source{SeedURL: server.URL + "/ir"}, domain.Issuer{}, adapters.DateWindow{From: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), To: time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].OriginalTitle != "Download" {
+		t.Fatalf("container classification or title failed: %+v", items)
+	}
+}
+
+func TestHTMLAdapterMapsQuarterToPeriodEndForWindowOnly(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `<a href="/q1.pdf">BCTC Q1 2025</a><a href="/q2.pdf">BCTC Q2 2025</a><a href="/q4.pdf">BCTC Q4 2025</a>`)
+	}))
+	defer server.Close()
+	items, err := NewHTMLAdapter(testFetcher{client: server.Client()}).Discover(context.Background(), domain.Source{SeedURL: server.URL + "/ir"}, domain.Issuer{}, adapters.DateWindow{From: time.Date(2025, 3, 31, 0, 0, 0, 0, time.UTC), To: time.Date(2025, 3, 31, 0, 0, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].PublishedAt != nil || items[0].Metadata["inferred_period_end"] != "2025-03-31" {
+		t.Fatalf("quarter filtering/metadata failed: %+v", items)
 	}
 }
 

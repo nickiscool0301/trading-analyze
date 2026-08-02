@@ -24,8 +24,19 @@ func TestBrowserAdapterUsesRenderedDOM(t *testing.T) {
 	if len(items) != 1 || !strings.HasSuffix(items[0].ArtifactURL, ".pdf?download=1") {
 		t.Fatalf("got %+v", items)
 	}
-	if renderer.gotURL != "https://fpt.example/ir" {
+	if renderer.gotURL != "https://fpt.example/ir" || items[0].Metadata["page_sha256"] == "" {
 		t.Fatalf("renderer URL = %q", renderer.gotURL)
+	}
+}
+
+func TestBrowserAdapterRejectsUnsafeSeedBeforeRendering(t *testing.T) {
+	renderer := rendererStub{}
+	_, err := NewBrowserAdapter(&renderer, testFetcher{}).Discover(context.Background(), domain.Source{SeedURL: "https://user:pass@example.test/ir"}, domain.Issuer{}, adapters.DateWindow{})
+	if err == nil {
+		t.Fatal("unsafe browser seed accepted")
+	}
+	if renderer.gotURL != "" {
+		t.Fatalf("renderer was called for unsafe URL: %q", renderer.gotURL)
 	}
 }
 

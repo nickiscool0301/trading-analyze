@@ -3,10 +3,14 @@ package ir
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
 )
@@ -20,14 +24,14 @@ func (r ChromedpRenderer) HTML(ctx context.Context, rawURL string) (string, erro
 	ctx, cancel := context.WithTimeout(ctx, r.Timeout)
 	defer cancel()
 	allocOpts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
-	allocOpts = append(allocOpts, chromedp.Flag("incognito", true), chromedp.Flag("disable-extensions", true), chromedp.Flag("disable-sync", true), chromedp.Flag("disable-features", "DownloadBubble,PasswordManagerOnboarding"), chromedp.Flag("disable-save-password-bubble", true), chromedp.Flag("password-store", "basic"), chromedp.Flag("download.default_directory", "/dev/null"))
+	allocOpts = append(allocOpts, browserFlags()...)
 	allocCtx, allocCancel := chromedp.NewExecAllocator(ctx, allocOpts...)
 	defer allocCancel()
-	browserCtx, browserCancel := chromedp.NewContext(allocCtx)
+	browserCtx, browserCancel := chromedp.NewContext(allocCtx, chromedp.WithNewBrowserContext())
 	defer browserCancel()
 	var html string
 	idle := networkIdleSignal(browserCtx)
-	if err := chromedp.Run(browserCtx, network.Enable(), chromedp.Navigate(rawURL), chromedp.WaitReady("body")); err != nil {
+	if err := chromedp.Run(browserCtx, denyDownloads(), network.Enable(), chromedp.Navigate(rawURL), chromedp.WaitReady("body")); err != nil {
 		return "", err
 	}
 	select {
@@ -51,27 +55,65 @@ func (r ChromedpRenderer) CaptureJSON(ctx context.Context, rawURL string, patter
 	ctx, cancel := context.WithTimeout(ctx, r.Timeout)
 	defer cancel()
 	allocOpts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
-	allocOpts = append(allocOpts, chromedp.Flag("incognito", true), chromedp.Flag("disable-extensions", true), chromedp.Flag("disable-sync", true), chromedp.Flag("disable-features", "DownloadBubble,PasswordManagerOnboarding"), chromedp.Flag("disable-save-password-bubble", true), chromedp.Flag("password-store", "basic"), chromedp.Flag("download.default_directory", "/dev/null"))
+	allocOpts = append(allocOpts, browserFlags()...)
 	allocCtx, allocCancel := chromedp.NewExecAllocator(ctx, allocOpts...)
 	defer allocCancel()
-	browserCtx, browserCancel := chromedp.NewContext(allocCtx)
+	browserCtx, browserCancel := chromedp.NewContext(allocCtx, chromedp.WithNewBrowserContext())
 	defer browserCancel()
 	var bodies [][]byte
 	var bodiesMu sync.Mutex
+	matching := make(map[network.RequestID]bool)
+	var matchingMu sync.Mutex
+	var captures sync.WaitGroup
+	var captureErrors []string
 	chromedp.ListenTarget(browserCtx, func(event any) {
-		response, ok := event.(*network.EventResponseReceived)
-		if !ok || !pattern.MatchString(response.Response.URL) {
+		var requestID network.RequestID
+		var failed error
+		switch event := event.(type) {
+		case *network.EventResponseReceived:
+			if !pattern.MatchString(event.Response.URL) {
+				return
+			}
+			matchingMu.Lock()
+			matching[event.RequestID] = true
+			matchingMu.Unlock()
+			return
+		case *network.EventLoadingFinished:
+			requestID = event.RequestID
+		case *network.EventLoadingFailed:
+			requestID = event.RequestID
+			failed = fmt.Errorf("network load failed: %s", event.ErrorText)
+		default:
 			return
 		}
-		body, err := network.GetResponseBody(response.RequestID).Do(browserCtx)
-		if err == nil {
-			bodiesMu.Lock()
-			bodies = append(bodies, body)
-			bodiesMu.Unlock()
+		matchingMu.Lock()
+		if !matching[requestID] {
+			matchingMu.Unlock()
+			return
 		}
+		delete(matching, requestID)
+		matchingMu.Unlock()
+		captures.Add(1)
+		go func() {
+			defer captures.Done()
+			if failed != nil {
+				bodiesMu.Lock()
+				captureErrors = append(captureErrors, requestID.String()+": "+failed.Error())
+				bodiesMu.Unlock()
+				return
+			}
+			body, err := network.GetResponseBody(requestID).Do(browserCtx)
+			bodiesMu.Lock()
+			defer bodiesMu.Unlock()
+			if err != nil {
+				captureErrors = append(captureErrors, requestID.String()+": "+err.Error())
+				return
+			}
+			bodies = append(bodies, body)
+		}()
 	})
 	idle := networkIdleSignal(browserCtx)
-	if err := chromedp.Run(browserCtx, network.Enable(), chromedp.Navigate(rawURL), chromedp.WaitReady("body")); err != nil {
+	if err := chromedp.Run(browserCtx, denyDownloads(), network.Enable(), chromedp.Navigate(rawURL), chromedp.WaitReady("body")); err != nil {
 		return nil, err
 	}
 	select {
@@ -79,9 +121,40 @@ func (r ChromedpRenderer) CaptureJSON(ctx context.Context, rawURL string, patter
 	case <-browserCtx.Done():
 		return nil, browserCtx.Err()
 	}
+	captures.Wait()
+	matchingMu.Lock()
+	for requestID := range matching {
+		captureErrors = append(captureErrors, requestID.String()+": response body capture did not complete")
+	}
+	matchingMu.Unlock()
 	bodiesMu.Lock()
 	defer bodiesMu.Unlock()
+	if len(captureErrors) > 0 {
+		sort.Strings(captureErrors)
+		return nil, errors.New(strings.Join(captureErrors, "; "))
+	}
 	return append([][]byte(nil), bodies...), nil
+}
+
+func browserFlags() []chromedp.ExecAllocatorOption {
+	return []chromedp.ExecAllocatorOption{
+		chromedp.Flag("incognito", true),
+		chromedp.Flag("disable-extensions", true),
+		chromedp.Flag("disable-sync", true),
+		chromedp.Flag("disable-autofill", true),
+		chromedp.Flag("disable-autofill-key-generation", true),
+		chromedp.Flag("disable-features", "DownloadBubble,PasswordManagerOnboarding,AutofillServerCommunication"),
+		chromedp.Flag("disable-save-password-bubble", true),
+		chromedp.Flag("password-store", "basic"),
+		chromedp.Flag("download.default_directory", "/dev/null"),
+	}
+}
+
+func denyDownloads() chromedp.Action {
+	return chromedp.ActionFunc(func(ctx context.Context) error {
+		browserContextID := chromedp.FromContext(ctx).BrowserContextID
+		return browser.SetDownloadBehavior(browser.SetDownloadBehaviorBehaviorDeny).WithBrowserContextID(browserContextID).Do(ctx)
+	})
 }
 
 func networkIdleSignal(ctx context.Context) <-chan struct{} {

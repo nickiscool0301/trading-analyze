@@ -2,6 +2,8 @@ package ir
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"regexp"
 
@@ -26,11 +28,15 @@ func (a *BrowserAdapter) Discover(ctx context.Context, source domain.Source, iss
 	if a == nil || a.renderer == nil {
 		return nil, errors.New("nil renderer")
 	}
+	if _, err := validateHTTPURL(source.SeedURL); err != nil {
+		return nil, err
+	}
 	html, err := a.renderer.HTML(ctx, source.SeedURL)
 	if err != nil {
 		return nil, err
 	}
-	return discoverLinks(source, issuer, window, html, "")
+	sum := sha256.Sum256([]byte(html))
+	return discoverLinks(source, issuer, window, html, hex.EncodeToString(sum[:]))
 }
 func (a *BrowserAdapter) Fetch(ctx context.Context, candidate domain.Candidate) (adapters.FetchedDocument, error) {
 	return fetchCandidate(ctx, a.fetcher, candidate)

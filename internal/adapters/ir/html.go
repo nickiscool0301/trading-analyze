@@ -33,6 +33,9 @@ func (a *HTMLAdapter) Discover(ctx context.Context, source domain.Source, issuer
 	if a == nil || a.fetcher == nil {
 		return nil, errors.New("nil fetcher")
 	}
+	if _, err := validateHTTPURL(source.SeedURL); err != nil {
+		return nil, err
+	}
 	response, err := a.fetcher.Get(ctx, source.SeedURL)
 	if err != nil {
 		return nil, err
@@ -74,15 +77,16 @@ func discoverLinks(source domain.Source, issuer domain.Issuer, window adapters.D
 			return
 		}
 		artifact, err := page.Parse(strings.TrimSpace(href))
-		if err != nil || artifact.Scheme == "" || artifact.Hostname() == "" || !allowed[normalizeHost(artifact.Hostname())] || !isArtifact(artifact) {
+		if err != nil || !isHTTPURL(artifact) || !allowed[normalizeHost(artifact.Hostname())] || !isArtifact(artifact) {
 			return
 		}
 		title := strings.TrimSpace(selection.Text())
-		if !hasFinancialStatementToken(title + " " + artifact.Path) {
+		classificationText := title + " " + containerText(selection) + " " + artifact.Path
+		if !hasFinancialStatementToken(classificationText) {
 			return
 		}
-		published := extractDate(title + " " + artifact.Path)
-		if published != nil && !withinWindow(*published, window) {
+		inferredPeriodEnd := extractDate(classificationText)
+		if inferredPeriodEnd != nil && !withinWindow(*inferredPeriodEnd, window) {
 			return
 		}
 		artifactURL := artifact.String()
@@ -92,9 +96,12 @@ func discoverLinks(source domain.Source, issuer domain.Issuer, window adapters.D
 		seen[artifactURL] = true
 		items = append(items, domain.Candidate{
 			ID: candidateID(source.ID, artifactURL), SourceID: source.ID, IssuerID: issuer.ID,
-			PublishedAt: published, LandingURL: source.SeedURL, ArtifactURL: artifactURL,
+			LandingURL: source.SeedURL, ArtifactURL: artifactURL,
 			OriginalTitle: title, Metadata: map[string]any{"page_sha256": pageSHA},
 		})
+		if inferredPeriodEnd != nil {
+			items[len(items)-1].Metadata["inferred_period_end"] = inferredPeriodEnd.Format("2006-01-02")
+		}
 	})
 	sort.Slice(items, func(i, j int) bool { return items[i].ArtifactURL < items[j].ArtifactURL })
 	return items, nil
@@ -114,13 +121,53 @@ func fetchCandidate(ctx context.Context, fetcher Fetcher, candidate domain.Candi
 func normalizeHost(host string) string {
 	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
 }
+func validateHTTPURL(rawURL string) (*url.URL, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || !isHTTPURL(u) {
+		return nil, fmt.Errorf("invalid HTTP URL: %q", rawURL)
+	}
+	return u, nil
+}
+func isHTTPURL(u *url.URL) bool {
+	return u != nil && (strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https")) && u.Hostname() != "" && u.User == nil
+}
 func isArtifact(u *url.URL) bool {
 	path := strings.ToLower(u.Path)
 	return strings.HasSuffix(path, ".pdf") || strings.HasSuffix(path, ".zip")
 }
 func hasFinancialStatementToken(value string) bool {
-	value = normalizeText(value)
-	return strings.Contains(value, "bctc") || strings.Contains(value, "bao cao tai chinh") || strings.Contains(value, "financial statement")
+	tokens := strings.Fields(normalizeText(value))
+	return hasToken(tokens, "bctc") || hasSequence(tokens, []string{"bao", "cao", "tai", "chinh"}) || hasSequence(tokens, []string{"financial", "statement"})
+}
+func hasToken(tokens []string, wanted string) bool {
+	for _, token := range tokens {
+		if token == wanted {
+			return true
+		}
+	}
+	return false
+}
+func hasSequence(tokens, wanted []string) bool {
+	for i := 0; i+len(wanted) <= len(tokens); i++ {
+		match := true
+		for j := range wanted {
+			if tokens[i+j] != wanted[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+func containerText(selection *goquery.Selection) string {
+	container := selection.ParentsFiltered("li, tr, td, article, section, div").First()
+	if container.Length() == 0 {
+		return ""
+	}
+	return strings.TrimSpace(container.Text())
 }
 func normalizeText(value string) string {
 	value = strings.ToLower(norm.NFD.String(value))
@@ -138,7 +185,7 @@ func normalizeText(value string) string {
 	return strings.Join(strings.Fields(b.String()), " ")
 }
 
-var datePatterns = []*regexp.Regexp{regexp.MustCompile(`(?i)(\d{1,2})[/-](\d{1,2})[/-](\d{4})`), regexp.MustCompile(`(?i)(?:q[1-4]|quy\s*[1-4]|quarter\s*[1-4])[^0-9]*(\d{4})`), regexp.MustCompile(`(?:^|[^0-9])(20\d{2})(?:[^0-9]|$)`)}
+var datePatterns = []*regexp.Regexp{regexp.MustCompile(`(?i)(\d{1,2})[/-](\d{1,2})[/-](\d{4})`), regexp.MustCompile(`(?i)\b(?:q([1-4])|quy\s*([1-4])|quarter\s*([1-4]))[^0-9]*(20\d{2})\b`), regexp.MustCompile(`(?:^|[^0-9])(20\d{2})(?:[^0-9]|$)`)}
 
 func extractDate(value string) *time.Time {
 	for i, pattern := range datePatterns {
@@ -149,6 +196,22 @@ func extractDate(value string) *time.Time {
 		var date time.Time
 		if i == 0 {
 			date, _ = time.Parse("2/1/2006", m[1]+"/"+m[2]+"/"+m[3])
+		} else if i == 1 {
+			quarter := 0
+			for _, value := range m[1:4] {
+				if value != "" {
+					fmt.Sscanf(value, "%d", &quarter)
+					break
+				}
+			}
+			year := 0
+			fmt.Sscanf(m[4], "%d", &year)
+			month := time.Month(quarter * 3)
+			day := 31
+			if month == time.June || month == time.September {
+				day = 30
+			}
+			date = time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
 		} else {
 			year := 0
 			fmt.Sscanf(m[len(m)-1], "%d", &year)
