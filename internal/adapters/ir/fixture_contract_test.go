@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -67,18 +68,20 @@ func assertPilotCandidates(t *testing.T, candidates []domain.Candidate, source d
 	localBaseURL := seedURL.Scheme + "://" + seedURL.Host
 	want := []struct {
 		artifactURL string
+		title       string
 		publishedAt time.Time
 	}{
-		{localBaseURL + "/reports/" + strings.ToLower(ticker) + "-annual-2025.pdf", time.Date(2026, 1, 25, 9, 30, 0, 0, time.UTC)},
-		{localBaseURL + "/reports/" + strings.ToLower(ticker) + "-q1-2025.pdf", time.Date(2025, 5, 2, 8, 0, 0, 0, time.UTC)},
-		{artifactBaseURL + "/reports/" + strings.ToLower(ticker) + "-cross.pdf", time.Date(2025, 6, 15, 8, 0, 0, 0, time.UTC)},
+		{localBaseURL + "/reports/" + strings.ToLower(ticker) + "-annual-2025.pdf", "Download annual", time.Date(2026, 1, 25, 9, 30, 0, 0, time.UTC)},
+		{localBaseURL + "/reports/" + strings.ToLower(ticker) + "-q1-2025.pdf", "Download quarter", time.Date(2025, 5, 2, 8, 0, 0, 0, time.UTC)},
+		{artifactBaseURL + "/reports/" + strings.ToLower(ticker) + "-cross.pdf", "Download permitted", time.Date(2025, 6, 15, 8, 0, 0, 0, time.UTC)},
 	}
+	sort.Slice(want, func(i, j int) bool { return want[i].artifactURL < want[j].artifactURL })
 	for i, candidate := range candidates {
 		if candidate.SourceID != source.ID || candidate.IssuerID != issuer.ID || candidate.LandingURL != source.SeedURL || candidate.ArtifactURL == "" || candidate.OriginalTitle == "" {
 			t.Fatalf("candidate lost provenance: %+v", candidate)
 		}
-		if candidate.ArtifactURL != want[i].artifactURL || candidate.PublishedAt == nil || !candidate.PublishedAt.Equal(want[i].publishedAt) {
-			t.Fatalf("candidate[%d] = %+v, want URL=%q PublishedAt=%s", i, candidate, want[i].artifactURL, want[i].publishedAt)
+		if candidate.ArtifactURL != want[i].artifactURL || candidate.OriginalTitle != want[i].title || candidate.PublishedAt == nil || !candidate.PublishedAt.Equal(want[i].publishedAt) {
+			t.Fatalf("candidate[%d] = %+v, want URL=%q title=%q PublishedAt=%s", i, candidate, want[i].artifactURL, want[i].title, want[i].publishedAt)
 		}
 		if strings.Contains(candidate.ArtifactURL, "evil.example") {
 			t.Fatalf("disallowed cross-host artifact accepted: %+v", candidate)
