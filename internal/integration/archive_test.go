@@ -39,6 +39,7 @@ func TestArchiveEndToEndIsIdempotentAndAuditable(t *testing.T) {
 	assertLanguagesLinkedToReport(t, env.db, env.issuer.ID)
 	assertRevisionChain(t, env.db, env.issuer.ID)
 	assertAllObjectsExist(t, env.db, env.store)
+	assertCrossSourceObjectDeduplication(t, env.db, env.issuer.ID)
 	if err := env.app.Operations.CollectIssuer(context.Background(), "HPG", time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), false); err != nil {
 		t.Fatal(err)
 	}
@@ -111,6 +112,18 @@ func TestReconcileDetectsOrphanWithoutDeletingImmutableObject(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertReviewKind(t, env.db, domain.ReviewInvalidDocument, 1)
+	var storedSHA, mediaType, objectKey, scanStatus string
+	var byteLength int64
+	if err := env.db.QueryRow(context.Background(), "SELECT sha256, media_type, byte_length, object_key, scan_status FROM stored_objects").Scan(&storedSHA, &mediaType, &byteLength, &objectKey, &scanStatus); err != nil {
+		t.Fatal(err)
+	}
+	if storedSHA != sha || mediaType != "application/pdf" || byteLength != int64(len(payload)) || objectKey != object.VerifiedKey(sha) || scanStatus != "clean" {
+		t.Fatalf("adopted metadata = sha=%s media=%s size=%d key=%s status=%s", storedSHA, mediaType, byteLength, objectKey, scanStatus)
+	}
+	if err := env.app.Operations.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	assertCounts(t, env.db, map[string]int{"stored_objects": 1, "review_cases": 1})
 	if ok, err := env.store.Exists(context.Background(), env.store.VerifiedBucket(), object.VerifiedKey(sha)); err != nil || !ok {
 		t.Fatalf("orphan object exists=%v err=%v", ok, err)
 	}
@@ -279,5 +292,36 @@ func assertAllObjectsExist(t *testing.T, db *pgxpool.Pool, store *object.Store) 
 		if ok, err := store.Exists(context.Background(), store.VerifiedBucket(), key); err != nil || !ok {
 			t.Fatalf("object %q exists=%v err=%v", key, ok, err)
 		}
+	}
+}
+
+func assertCrossSourceObjectDeduplication(t *testing.T, db *pgxpool.Pool, issuerID string) {
+	t.Helper()
+	rows, err := db.Query(context.Background(), `SELECT so.sha256, count(DISTINCT d.id), count(DISTINCT d.report_revision_id), count(DISTINCT p.source_id), array_agg(DISTINCT p.source_id ORDER BY p.source_id) FROM stored_objects so JOIN documents d ON d.object_sha256=so.sha256 JOIN publications p ON p.document_id=d.id JOIN report_revisions r ON r.id=d.report_revision_id JOIN financial_reports f ON f.id=r.financial_report_id WHERE f.issuer_id=$1 GROUP BY so.sha256 ORDER BY so.sha256`, issuerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		var sha string
+		var documents, revisions, sources int
+		var sourceIDs []string
+		if err := rows.Scan(&sha, &documents, &revisions, &sources, &sourceIDs); err != nil {
+			t.Fatal(err)
+		}
+		if sources != 2 || !strings.EqualFold(strings.Join(sourceIDs, ","), "fixture-hose,fixture-ir") {
+			t.Fatalf("SHA %s source publications = %v", sha, sourceIDs)
+		}
+		if documents != 1 || revisions != 1 {
+			t.Fatalf("SHA %s linkage documents=%d revisions=%d", sha, documents, revisions)
+		}
+		found = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !found {
+		t.Fatal("no cross-source SHA/document/revision linkage found")
 	}
 }

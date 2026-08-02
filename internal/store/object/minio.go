@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"strings"
 	"time"
 
 	"trading-analyze/internal/config"
@@ -38,7 +39,7 @@ func New(ctx context.Context, cfg config.Config) (*Store, error) {
 }
 
 func NewWithClient(ctx context.Context, client *minio.Client, verifiedBucket, quarantineBucket string) (*Store, error) {
-	store := &Store{client: client, verifiedBucket: verifiedBucket, quarantineBucket: quarantineBucket, listObjects: client.ListObjects}
+	store := &Store{client: client, verifiedBucket: verifiedBucket, quarantineBucket: quarantineBucket, listObjects: client.ListObjects, statObject: client.StatObject}
 	for _, bucket := range []string{verifiedBucket, quarantineBucket} {
 		err := client.MakeBucket(ctx, bucket, minio.MakeBucketOptions{})
 		if err != nil && !bucketExists(ctx, client, bucket) {
@@ -132,7 +133,25 @@ func (s *Store) ListVerified(ctx context.Context, limit int) ([]VerifiedObject, 
 			continue
 		}
 		if !hitLimit {
-			result = append(result, VerifiedObject{Key: item.Key, Size: item.Size})
+			if s.statObject != nil {
+				stat, err := s.statObject(listCtx, s.verifiedBucket, item.Key, minio.StatObjectOptions{})
+				if err != nil {
+					if listErr == nil {
+						listErr = err
+					}
+					continue
+				}
+				item = stat
+			}
+			sha := path.Base(item.Key)
+			if VerifiedKey(sha) != item.Key {
+				sha = ""
+			}
+			mediaType := item.ContentType
+			if strings.TrimSpace(mediaType) == "" {
+				mediaType = "application/octet-stream"
+			}
+			result = append(result, VerifiedObject{Key: item.Key, SHA256: sha, Size: item.Size, MediaType: mediaType})
 			if len(result) == limit {
 				hitLimit = true
 				cancel()

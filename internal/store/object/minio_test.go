@@ -2,11 +2,35 @@ package object
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"github.com/minio/minio-go/v7"
 	"testing"
 	"time"
 )
+
+func TestListVerifiedReturnsContentAddressAndMediaMetadata(t *testing.T) {
+	payload := []byte("verified")
+	sum := sha256.Sum256(payload)
+	sha := hex.EncodeToString(sum[:])
+	key := VerifiedKey(sha)
+	store := &Store{verifiedBucket: "verified", listObjects: func(context.Context, string, minio.ListObjectsOptions) <-chan minio.ObjectInfo {
+		out := make(chan minio.ObjectInfo, 1)
+		out <- minio.ObjectInfo{Key: key, Size: int64(len(payload))}
+		close(out)
+		return out
+	}, statObject: func(context.Context, string, string, minio.StatObjectOptions) (minio.ObjectInfo, error) {
+		return minio.ObjectInfo{Key: key, Size: int64(len(payload)), ContentType: "application/pdf"}, nil
+	}}
+	objects, err := store.ListVerified(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(objects) != 1 || objects[0].SHA256 != sha || objects[0].Size != int64(len(payload)) || objects[0].MediaType != "application/pdf" {
+		t.Fatalf("verified metadata = %+v", objects)
+	}
+}
 
 func TestListVerifiedRejectsUnboundedRequest(t *testing.T) {
 	if _, err := (&Store{}).ListVerified(nil, 0); err == nil {

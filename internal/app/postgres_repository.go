@@ -57,8 +57,8 @@ func (r postgresOperationsRepository) ReconcileOrphans(ctx context.Context) (Orp
 	counts, err := r.repo.ReconcileOrphans(ctx)
 	return OrphanSummary{UnadoptedObjects: counts.StoredObjects, MissingObjects: counts.Documents, Reviews: counts.Publications}, err
 }
-func (r postgresOperationsRepository) ReconcileOrphansWithObjects(ctx context.Context, keys []string) (OrphanSummary, error) {
-	counts, err := r.repo.ReconcileOrphansWithObjects(ctx, keys)
+func (r postgresOperationsRepository) ReconcileOrphansWithObjects(ctx context.Context, objects []domain.StoredObject) (OrphanSummary, error) {
+	counts, err := r.repo.ReconcileOrphansWithObjects(ctx, objects)
 	return OrphanSummary{MissingObjects: counts.MissingObjects, UnadoptedObjects: counts.UnadoptedObjects, Reviews: counts.Reviews}, err
 }
 func (r postgresOperationsRepository) BackfillCursor(ctx context.Context, sourceID, issuerID string) (time.Time, error) {

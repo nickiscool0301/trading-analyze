@@ -7,9 +7,13 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"testing"
 
 	"trading-analyze/internal/testutil"
+
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
 )
 
 func TestEmbeddedMigrationMatchesRootMigration(t *testing.T) {
@@ -76,5 +80,49 @@ func TestMigrateIsIdempotent(t *testing.T) {
 	}
 	if err := Migrate(ctx, db); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMigration00007RejectsLegacyDuplicateRevisionGroups(t *testing.T) {
+	db := testutil.NewPostgres(t)
+	defer db.Close()
+	ctx := context.Background()
+	stdDB := stdlib.OpenDB(*db.Config().ConnConfig)
+	defer stdDB.Close()
+	migrations, err := fs.Sub(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, err := goose.NewProvider(goose.DialectPostgres, stdDB, migrations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer provider.Close()
+	if _, err := provider.UpTo(ctx, 6); err != nil {
+		t.Fatal(err)
+	}
+	var reportID string
+	if err := db.QueryRow(ctx, `INSERT INTO issuers (legal_name) VALUES ('Legacy') RETURNING id`).Scan(&reportID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(ctx, `INSERT INTO financial_reports (issuer_id, fiscal_period_end, period_kind, report_type, scope, assurance) VALUES ($1, '2025-12-31', 'annual', 'financial_statement', 'consolidated', 'audited') RETURNING id`, reportID).Scan(&reportID); err != nil {
+		t.Fatal(err)
+	}
+	var originalID string
+	if err := db.QueryRow(ctx, `INSERT INTO report_revisions (financial_report_id, revision_kind, published_at) VALUES ($1, 'original', '2026-01-01') RETURNING id`, reportID).Scan(&originalID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO report_revisions (financial_report_id, revision_kind, published_at) VALUES ($1, 'original', '2026-01-02')`, reportID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO report_revisions (financial_report_id, revision_kind, published_at, supersedes_revision_id) VALUES ($1, 'correction', '2026-02-01', $2)`, reportID, originalID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO report_revisions (financial_report_id, revision_kind, published_at, supersedes_revision_id) VALUES ($1, 'correction', '2026-02-02', $2)`, reportID, originalID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = provider.Up(ctx)
+	if err == nil || !strings.Contains(err.Error(), "migration 00007 blocked") || !strings.Contains(err.Error(), reportID) || !strings.Contains(err.Error(), "remediation") {
+		t.Fatalf("migration error = %v", err)
 	}
 }

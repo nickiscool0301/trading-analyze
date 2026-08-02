@@ -64,8 +64,20 @@ sha256sum "backups/postgres/$stamp/collector.dump" > "backups/postgres/$stamp/SH
 mc alias set collector "http://$MINIO_ENDPOINT" "$MINIO_ACCESS_KEY" "$MINIO_SECRET_KEY"
 mc mirror --overwrite "collector/$MINIO_VERIFIED_BUCKET" "backups/minio/$stamp/verified"
 mc mirror --overwrite "collector/$MINIO_QUARANTINE_BUCKET" "backups/minio/$stamp/quarantine"
+(
+  cd "backups/minio/$stamp/verified" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum
+) > "backups/minio/$stamp/verified.SHA256SUMS"
+(
+  cd "backups/minio/$stamp/quarantine" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum
+) > "backups/minio/$stamp/quarantine.SHA256SUMS"
+
+# Stop the scheduler process before restoring shared state.
+kill -TERM "$COLLECTOR_SCHEDULER_PID"
+wait "$COLLECTOR_SCHEDULER_PID" || test "$?" -eq 143
 pg_restore --clean --if-exists --dbname="$DATABASE_URL" "backups/postgres/$stamp/collector.dump"
 sha256sum --check "backups/postgres/$stamp/SHA256SUMS"
+(cd "backups/minio/$stamp/verified" && sha256sum --check ../verified.SHA256SUMS)
+(cd "backups/minio/$stamp/quarantine" && sha256sum --check ../quarantine.SHA256SUMS)
 mc mirror --overwrite "backups/minio/$stamp/verified" "collector/$MINIO_VERIFIED_BUCKET"
 mc mirror --overwrite "backups/minio/$stamp/quarantine" "collector/$MINIO_QUARANTINE_BUCKET"
 go run ./cmd/collector reconcile

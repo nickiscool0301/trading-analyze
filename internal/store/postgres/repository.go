@@ -185,7 +185,7 @@ func (r *Repository) SyncSources(ctx context.Context, sources []domain.Source, _
 func upsertSourceTx(ctx context.Context, tx pgx.Tx, source domain.Source) (domain.Source, error) {
 	row := tx.QueryRow(ctx, `INSERT INTO sources (id, issuer_id, ticker_hint, owner_kind, name, seed_url, adapter_kind, cadence, allowed_artifact_hosts, enabled)
 VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10)
-ON CONFLICT (id) DO UPDATE SET issuer_id=COALESCE(EXCLUDED.issuer_id, sources.issuer_id), owner_kind=EXCLUDED.owner_kind, name=EXCLUDED.name, seed_url=EXCLUDED.seed_url,
+ON CONFLICT (id) DO UPDATE SET issuer_id=EXCLUDED.issuer_id, owner_kind=EXCLUDED.owner_kind, name=EXCLUDED.name, seed_url=EXCLUDED.seed_url,
 adapter_kind=EXCLUDED.adapter_kind, cadence=EXCLUDED.cadence, allowed_artifact_hosts=EXCLUDED.allowed_artifact_hosts, enabled=EXCLUDED.enabled, ticker_hint=EXCLUDED.ticker_hint
 RETURNING id, COALESCE(issuer_id::text, ''), ticker_hint, owner_kind, name, seed_url, adapter_kind, cadence, allowed_artifact_hosts, enabled`, source.ID, uuidArg(source.IssuerID), strings.ToUpper(strings.TrimSpace(source.Ticker)), source.OwnerKind, source.Name, source.SeedURL, source.AdapterKind, source.Cadence, source.AllowedArtifactHosts, source.Enabled)
 	var out domain.Source

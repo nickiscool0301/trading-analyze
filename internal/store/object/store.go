@@ -10,9 +10,12 @@ type Store struct {
 	verifiedBucket   string
 	quarantineBucket string
 	listObjects      func(context.Context, string, minio.ListObjectsOptions) <-chan minio.ObjectInfo
+	statObject       func(context.Context, string, string, minio.StatObjectOptions) (minio.ObjectInfo, error)
 }
 
 type VerifiedObject struct {
-	Key  string
-	Size int64
+	Key       string
+	SHA256    string
+	Size      int64
+	MediaType string
 }

@@ -92,3 +92,34 @@ Is the docker daemon running?
 ```
 
 No full-stack acceptance pass is claimed. No project containers or volumes were created, so no teardown was required.
+
+## Remaining Fixes Follow-up
+
+- `SourceIssuer` now resolves every nonempty ticker hint against active identifier history for the requested date, even when `issuer_id` is populated. Ticker-only `SyncSources` clears the cached issuer ID. Regression coverage proves historical reassignment, stale-cache resistance, missing mappings, and ambiguous mappings.
+- Migration `00007` now checks legacy original and correction duplicate groups before creating unique indexes. It aborts with the migration name, duplicate count, report/group IDs, and remediation hint instead of exposing a raw index error. Root and embedded migrations remain drift-tested; upgrade and idempotent paths are Docker-gated integration tests.
+- Verified-object listing now carries content-addressed SHA, bounded size, and media type, using per-object stat when available. Reconciliation safely adopts missing `stored_objects` metadata only from the verified namespace, validates key/SHA/size invariants, never invents Documents or Reports, creates an idempotent linkage ReviewCase, and never deletes the object.
+- Acceptance assertions now verify exact SHA/document/revision linkage and both `fixture-ir` and `fixture-hose` Publication source IDs, plus exact orphan metadata and idempotent rerun behavior.
+- Restore runbook now stops the scheduler first and creates/verifies PostgreSQL and separate verified/quarantine MinIO SHA-256 manifests under timestamped backup paths.
+
+Final deterministic verification:
+
+```text
+go test ./...                             PASS
+go vet ./...                              PASS
+go test ./internal/store/object ./internal/store/postgres ./internal/app PASS
+go test ./internal/integration -count=1 -v PASS (8 Docker-gated tests skipped)
+docker compose config                     PASS
+git diff --check                          PASS
+```
+
+The final Docker attempt remained unavailable:
+
+```text
+docker compose up -d --wait
+unable to get image 'minio/minio:RELEASE.2025-04-22T22-12-26Z': Cannot connect to the Docker daemon at unix:///Users/nick/.docker/run/docker.sock. Is the docker daemon running?
+
+docker compose ps --format json
+Cannot connect to the Docker daemon at unix:///Users/nick/.docker/run/docker.sock. Is the docker daemon running?
+```
+
+Full-stack acceptance remains unclaimed.

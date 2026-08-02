@@ -2,9 +2,12 @@ package postgres
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 	"time"
 
@@ -134,10 +137,10 @@ func (r *Repository) IssuerByID(ctx context.Context, id string) (domain.Issuer, 
 }
 
 func (r *Repository) SourceIssuer(ctx context.Context, source domain.Source, asOf time.Time) (domain.Issuer, error) {
-	if source.IssuerID != "" {
+	ticker := strings.ToUpper(strings.TrimSpace(source.Ticker))
+	if ticker == "" && source.IssuerID != "" {
 		return scanIssuer(r.pool.QueryRow(ctx, `SELECT id, legal_name, fiscal_year_end_month, fiscal_year_end_day, expected_scopes FROM issuers WHERE id=$1`, source.IssuerID))
 	}
-	ticker := strings.ToUpper(strings.TrimSpace(source.Ticker))
 	if ticker == "" {
 		return domain.Issuer{}, fmt.Errorf("%w: source %s has no ticker hint", ErrSourceIssuerMapping, source.ID)
 	}
@@ -306,23 +309,65 @@ func (r *Repository) ReconcileOrphans(ctx context.Context) (OrphanCounts, error)
 	return out, nil
 }
 
-func (r *Repository) ReconcileOrphansWithObjects(ctx context.Context, keys []string) (OrphanCounts, error) {
+func (r *Repository) ReconcileOrphansWithObjects(ctx context.Context, objects []domain.StoredObject) (OrphanCounts, error) {
 	var out OrphanCounts
+	keys := make([]string, len(objects))
+	for i := range objects {
+		keys[i] = objects[i].ObjectKey
+	}
 	if err := r.pool.QueryRow(ctx, `SELECT count(*) FROM stored_objects WHERE NOT (object_key = ANY($1::text[]))`, keys).Scan(&out.MissingObjects); err != nil {
 		return out, err
 	}
-	if err := r.pool.QueryRow(ctx, `SELECT count(*) FROM unnest($1::text[]) key WHERE NOT EXISTS (SELECT 1 FROM stored_objects WHERE object_key=key)`, keys).Scan(&out.UnadoptedObjects); err != nil {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
 		return out, err
 	}
-	rows, err := r.pool.Exec(ctx, `INSERT INTO review_cases (kind, status, details) SELECT 'invalid_document', 'open', jsonb_build_object('object_key', o.object_key, 'reason', 'verified object is missing from object store') FROM stored_objects o WHERE NOT (o.object_key = ANY($1::text[])) AND NOT EXISTS (SELECT 1 FROM review_cases rc WHERE rc.kind='invalid_document' AND rc.status='open' AND rc.details->>'object_key'=o.object_key)`, keys)
+	defer tx.Rollback(ctx)
+	if err := lockEvidence(ctx, tx); err != nil {
+		return out, err
+	}
+	for _, verified := range objects {
+		if verified.SHA256 == "" || verifiedObjectKey(verified.SHA256) != verified.ObjectKey || verified.ByteLength <= 0 {
+			return out, fmt.Errorf("refuse to adopt verified object %q: invalid content-addressed metadata", verified.ObjectKey)
+		}
+		if verified.MediaType == "" {
+			verified.MediaType = "application/octet-stream"
+		}
+		var existing domain.StoredObject
+		err := tx.QueryRow(ctx, `SELECT sha256, media_type, byte_length, object_key, scan_status FROM stored_objects WHERE sha256=$1 OR object_key=$2`, verified.SHA256, verified.ObjectKey).Scan(&existing.SHA256, &existing.MediaType, &existing.ByteLength, &existing.ObjectKey, &existing.ScanStatus)
+		if errors.Is(err, pgx.ErrNoRows) {
+			if _, err := tx.Exec(ctx, `INSERT INTO stored_objects (sha256, media_type, byte_length, object_key, scan_status) VALUES ($1, $2, $3, $4, 'clean')`, verified.SHA256, verified.MediaType, verified.ByteLength, verified.ObjectKey); err != nil {
+				return out, fmt.Errorf("adopt verified object %q: %w", verified.ObjectKey, err)
+			}
+			out.UnadoptedObjects++
+		} else if err != nil {
+			return out, err
+		} else if existing.SHA256 != verified.SHA256 || existing.ObjectKey != verified.ObjectKey || existing.ByteLength != verified.ByteLength {
+			return out, fmt.Errorf("verified object metadata conflicts for key %q or SHA %q", verified.ObjectKey, verified.SHA256)
+		}
+		rows, err := tx.Exec(ctx, `INSERT INTO review_cases (kind, status, details) SELECT 'invalid_document', 'open', jsonb_build_object('object_key', $1, 'sha256', $2, 'reason', 'verified object adopted without document linkage') WHERE NOT EXISTS (SELECT 1 FROM documents WHERE object_sha256=$2) AND NOT EXISTS (SELECT 1 FROM review_cases WHERE kind='invalid_document' AND status='open' AND details->>'object_key'=$1 AND details->>'reason'='verified object adopted without document linkage'`, verified.ObjectKey, verified.SHA256)
+		if err != nil {
+			return out, err
+		}
+		out.Reviews += int(rows.RowsAffected())
+	}
+	rows, err := tx.Exec(ctx, `INSERT INTO review_cases (kind, status, details) SELECT 'invalid_document', 'open', jsonb_build_object('object_key', o.object_key, 'reason', 'verified object is missing from object store') FROM stored_objects o WHERE NOT (o.object_key = ANY($1::text[])) AND NOT EXISTS (SELECT 1 FROM review_cases rc WHERE rc.kind='invalid_document' AND rc.status='open' AND rc.details->>'object_key'=o.object_key)`, keys)
 	if err != nil {
 		return out, err
 	}
 	out.Reviews += int(rows.RowsAffected())
-	rows, err = r.pool.Exec(ctx, `INSERT INTO review_cases (kind, status, details) SELECT 'invalid_document', 'open', jsonb_build_object('object_key', key, 'reason', 'verified object has no metadata') FROM unnest($1::text[]) key WHERE NOT EXISTS (SELECT 1 FROM stored_objects WHERE object_key=key) AND NOT EXISTS (SELECT 1 FROM review_cases rc WHERE rc.kind='invalid_document' AND rc.status='open' AND rc.details->>'object_key'=key)`, keys)
-	if err != nil {
+	if err := tx.Commit(ctx); err != nil {
 		return out, err
 	}
-	out.Reviews += int(rows.RowsAffected())
 	return out, nil
+}
+
+func verifiedObjectKey(sha string) string {
+	if len(sha) != sha256.Size*2 {
+		return ""
+	}
+	if _, err := hex.DecodeString(sha); err != nil {
+		return ""
+	}
+	return path.Join("sha256", sha[:2], sha[2:4], sha)
 }
