@@ -42,7 +42,7 @@ func formatStatusTime(value *time.Time) string {
 	if value == nil {
 		return "-"
 	}
-	return value.UTC().Format(time.RFC3339)
+	return value.UTC().Format(time.RFC3339Nano)
 }
 
 func formatStatusStatus(value domain.RunStatus) string {

@@ -117,6 +117,41 @@ func TestStatusJSONIncludesEquivalentFreshnessFields(t *testing.T) {
 	}
 }
 
+func TestStatusFractionalTimestampsMatchJSONPrecision(t *testing.T) {
+	finished := time.Date(2026, 8, 1, 12, 34, 56, 123456789, time.UTC)
+	attempted := time.Date(2026, 8, 2, 1, 2, 3, 987654321, time.UTC)
+	status := app.Status{SourceFreshness: []app.SourceFreshness{{
+		ID: "hose", Name: "HOSE", Kind: domain.SourceExchange, Cadence: "daily", Enabled: true,
+		LastSuccessfulFinishedAt: &finished, LastAttemptedStartedAt: &attempted,
+	}}}
+	newRoot := func(args ...string) (*strings.Builder, error) {
+		root := NewRootWithApp(config.Config{}, func(context.Context, config.Config) (*app.App, func() error, error) {
+			return &app.App{Operations: &fakeCLIOperations{status: status}}, func() error { return nil }, nil
+		})
+		root.SetArgs(args)
+		var output strings.Builder
+		root.SetOut(&output)
+		if err := root.Execute(); err != nil {
+			return nil, err
+		}
+		return &output, nil
+	}
+	textOutput, err := newRoot("status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(textOutput.String(), "last_success=2026-08-01T12:34:56.123456789Z\tlast_attempt=2026-08-02T01:02:03.987654321Z") {
+		t.Fatalf("text=%q", textOutput.String())
+	}
+	jsonOutput, err := newRoot("status", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(jsonOutput.String(), `"last_successful_finished_at":"2026-08-01T12:34:56.123456789Z"`) || !strings.Contains(jsonOutput.String(), `"last_attempted_started_at":"2026-08-02T01:02:03.987654321Z"`) {
+		t.Fatalf("json=%q", jsonOutput.String())
+	}
+}
+
 func TestReviewListPassesSourceAndTickerFilters(t *testing.T) {
 	ops := &fakeCLIOperations{}
 	root := NewRootWithApp(config.Config{}, func(context.Context, config.Config) (*app.App, func() error, error) {
