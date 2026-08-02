@@ -85,7 +85,7 @@ func discoverLinks(source domain.Source, issuer domain.Issuer, window adapters.D
 		if !hasFinancialStatementToken(classificationText) {
 			return
 		}
-		inferredPeriodEnd := extractDate(classificationText)
+		inferredPeriodEnd := extractDate(normalizeText(classificationText))
 		if inferredPeriodEnd != nil && !withinWindow(*inferredPeriodEnd, window) {
 			return
 		}
@@ -137,7 +137,7 @@ func isArtifact(u *url.URL) bool {
 }
 func hasFinancialStatementToken(value string) bool {
 	tokens := strings.Fields(normalizeText(value))
-	return hasToken(tokens, "bctc") || hasSequence(tokens, []string{"bao", "cao", "tai", "chinh"}) || hasSequence(tokens, []string{"financial", "statement"})
+	return hasToken(tokens, "bctc") || hasSequence(tokens, []string{"bao", "cao", "tai", "chinh"}) || hasSequence(tokens, []string{"financial", "statement"}) || hasSequence(tokens, []string{"financial", "statements"})
 }
 func hasToken(tokens []string, wanted string) bool {
 	for _, token := range tokens {

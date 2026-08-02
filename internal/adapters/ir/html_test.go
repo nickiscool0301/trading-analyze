@@ -32,7 +32,7 @@ func TestHTMLAdapterDiscoversOnlyReportArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 2 {
+	if len(items) != 4 {
 		t.Fatalf("got %d candidates: %+v", len(items), items)
 	}
 	if items[0].LandingURL != source.SeedURL || !strings.Contains(items[0].ArtifactURL, ".pdf?") {
@@ -78,6 +78,9 @@ func TestHTMLAdapterUsesBoundedContainerTextAndFinancialTokenBoundaries(t *testi
 	}
 	if len(items) != 1 || items[0].OriginalTitle != "Download" {
 		t.Fatalf("container classification or title failed: %+v", items)
+	}
+	if items[0].Metadata["inferred_period_end"] != "2025-03-31" {
+		t.Fatalf("accented quarter date was not normalized: %+v", items[0].Metadata)
 	}
 }
 

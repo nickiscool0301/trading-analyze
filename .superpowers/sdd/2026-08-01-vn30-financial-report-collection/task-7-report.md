@@ -44,3 +44,15 @@ Exact dependencies:
 go test -race ./internal/adapters/... -v       PASS
 CGO_ENABLED=0 go test -mod=readonly ./...      PASS
 ```
+
+## Remaining Fixes
+
+- Review-fix base commit: `f38c1fe`.
+- Financial statement classification now accepts bounded singular and plural English phrases, plus bilingual Vietnamese/English evidence; `ABCTC` remains excluded.
+- Date extraction normalizes and diacritic-folds text before matching, so `Quý 1 2025` maps to `2025-03-31` for filtering and `inferred_period_end` metadata. `PublishedAt` remains nil because the inferred date is a report period end, not a publication timestamp.
+- `CaptureJSON` now delegates event ordering, pending IDs, body retrieval completion, load failures, deterministic results/errors, quiescence, late-event rejection, and cancellation waiting to a unit-tested response-capture state machine. It no longer uses listener-driven `WaitGroup.Add`/`Wait` coordination.
+- Lifecycle tests cover response-received/loading-finished ordering, body retrieval errors, loading failures, late events, and cancellation without Chrome or live network access.
+
+## Remaining Limitation
+
+- Chrome-backed renderer behavior remains boundary-tested only; CI does not launch Chrome or use live first-party network access.
