@@ -141,9 +141,9 @@ func TestReconcileSelectedRevisionChecksAnyDocumentAndRejectsCrossIssuerIssuerIR
 	issuer := testIssuer()
 	end := time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC)
 	newRevision := ReportEvidence{Report: annual(issuer.ID, end), Revision: domain.ReportRevision{ID: "new", FinancialReportID: "report", RevisionKind: domain.RevisionReplacement, PublishedAt: ptr(time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)), SupersedesRevisionID: "old"}, Documents: []DocumentEvidence{
-		{Document: domain.Document{ID: "english", ReportRevisionID: "new", Language: domain.LanguageEnglish}, Object: domain.StoredObject{ScanStatus: "clean"}, Publications: []PublicationEvidence{{Publication: domain.Publication{ID: "english-pub"}, SourceKind: domain.SourceIssuerIR, SourceIssuer: issuer.ID}}},
-		{Document: domain.Document{ID: "cross-issuer", ReportRevisionID: "new", Language: domain.LanguageVietnamese}, Object: domain.StoredObject{ScanStatus: "clean"}, Publications: []PublicationEvidence{{Publication: domain.Publication{ID: "cross-pub"}, SourceKind: domain.SourceIssuerIR, SourceIssuer: "other-issuer"}}},
-		{Document: domain.Document{ID: "valid", ReportRevisionID: "new", Language: domain.LanguageBilingual}, Object: domain.StoredObject{ScanStatus: "clean"}, Publications: []PublicationEvidence{{Publication: domain.Publication{ID: "valid-pub"}, SourceKind: domain.SourceExchange}}},
+		{Document: domain.Document{ID: "english", ReportRevisionID: "new", ObjectSHA256: "english-sha", Language: domain.LanguageEnglish}, Object: domain.StoredObject{SHA256: "english-sha", ScanStatus: "clean"}, Publications: []PublicationEvidence{{Publication: domain.Publication{ID: "english-pub"}, SourceKind: domain.SourceIssuerIR, SourceIssuer: issuer.ID}}},
+		{Document: domain.Document{ID: "cross-issuer", ReportRevisionID: "new", ObjectSHA256: "cross-sha", Language: domain.LanguageVietnamese}, Object: domain.StoredObject{SHA256: "cross-sha", ScanStatus: "clean"}, Publications: []PublicationEvidence{{Publication: domain.Publication{ID: "cross-pub"}, SourceKind: domain.SourceIssuerIR, SourceIssuer: "other-issuer"}}},
+		{Document: domain.Document{ID: "valid", ReportRevisionID: "new", ObjectSHA256: "valid-sha", Language: domain.LanguageBilingual}, Object: domain.StoredObject{SHA256: "valid-sha", ScanStatus: "clean"}, Publications: []PublicationEvidence{{Publication: domain.Publication{ID: "valid-pub"}, SourceKind: domain.SourceExchange}}},
 	}}
 	crossIssuerOnly := newRevision
 	crossIssuerOnly.Documents = newRevision.Documents[1:2]
@@ -173,6 +173,28 @@ func TestReconcileReviewRequiresExactExpectationLink(t *testing.T) {
 	}
 }
 
+func TestCandidateReviewCannotCrossIssuer(t *testing.T) {
+	issuer := testIssuer()
+	end := time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC)
+	repo := &memoryRepository{snapshot: domain.UniverseSnapshot{ID: "snapshot", Canonical: true, Members: []domain.Issuer{issuer}}, gaps: map[string]domain.CoverageGap{}, candidates: []domain.Candidate{{ID: "other-candidate", IssuerID: "other-issuer", SourceID: "other-source"}}, reviews: []domain.ReviewCase{{ID: "review", IssuerID: issuer.ID, CandidateID: "other-candidate", Kind: domain.ReviewInvalidDocument, Status: domain.ReviewOpen, Details: exactDetails(issuer.ID, end)}}}
+	got, err := New(repo).Reconcile(context.Background(), "snapshot", time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.GapsByReason[domain.GapInvalidDocument] != 0 || got.GapsByReason[domain.GapMissingReport] == 0 {
+		t.Fatalf("summary=%+v", got)
+	}
+}
+
+func TestVerificationRejectsDocumentObjectSHAMismatch(t *testing.T) {
+	issuer := testIssuer()
+	end := time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC)
+	evidence := ReportEvidence{Report: annual(issuer.ID, end), Revision: domain.ReportRevision{ID: "revision", FinancialReportID: "report"}, Documents: []DocumentEvidence{{Document: domain.Document{ID: "doc", ReportRevisionID: "revision", ObjectSHA256: "document-sha", Language: domain.LanguageVietnamese}, Object: domain.StoredObject{SHA256: "stored-sha", ScanStatus: "clean"}, Publications: []PublicationEvidence{{SourceKind: domain.SourceExchange}}}}}
+	if evidenceVerified(evidence, domain.LanguageVietnamese) {
+		t.Fatal("mismatched document/object SHA verified")
+	}
+}
+
 func TestConcurrentReconcilesUseAtomicMemoryBoundary(t *testing.T) {
 	repo := &memoryRepository{snapshot: domain.UniverseSnapshot{ID: "snapshot", Canonical: true, Members: []domain.Issuer{testIssuer()}}, gaps: map[string]domain.CoverageGap{}}
 	var wg sync.WaitGroup
@@ -197,6 +219,9 @@ func testIssuer() domain.Issuer {
 func annual(issuer string, end time.Time) domain.FinancialReport {
 	return domain.FinancialReport{ID: "report", IssuerID: issuer, FiscalPeriodEnd: end, PeriodKind: domain.PeriodAnnual, ReportType: domain.ReportFinancialStatement, Scope: domain.ScopeConsolidated, Assurance: domain.AssuranceAudited}
 }
+func exactDetails(issuer string, end time.Time) map[string]any {
+	return map[string]any{"issuer_id": issuer, "fiscal_period_end": end.Format("2006-01-02"), "period_kind": string(domain.PeriodAnnual), "scope": string(domain.ScopeConsolidated), "assurance": string(domain.AssuranceAudited)}
+}
 func ptr(t time.Time) *time.Time { return &t }
 func containsExpectation(items []Expectation, end time.Time, period domain.PeriodKind, quarter int, scope domain.ReportScope) bool {
 	for _, item := range items {
@@ -209,11 +234,12 @@ func containsExpectation(items []Expectation, end time.Time, period domain.Perio
 
 type reportEvidence = ReportEvidence
 type memoryRepository struct {
-	mu       sync.Mutex
-	snapshot domain.UniverseSnapshot
-	reports  []reportEvidence
-	reviews  []domain.ReviewCase
-	gaps     map[string]domain.CoverageGap
+	mu         sync.Mutex
+	snapshot   domain.UniverseSnapshot
+	reports    []reportEvidence
+	reviews    []domain.ReviewCase
+	candidates []domain.Candidate
+	gaps       map[string]domain.CoverageGap
 }
 
 func (r *memoryRepository) LoadCoverage(ctx context.Context, id string, _ time.Time) (SnapshotData, error) {
@@ -223,7 +249,7 @@ func (r *memoryRepository) LoadCoverage(ctx context.Context, id string, _ time.T
 	if id != r.snapshot.ID {
 		return SnapshotData{}, ErrSnapshotNotCanonical
 	}
-	return SnapshotData{Snapshot: r.snapshot, Evidence: r.reports, Reviews: r.reviews, Gaps: mapsToGaps(r.gaps)}, nil
+	return SnapshotData{Snapshot: r.snapshot, Evidence: r.reports, Candidates: r.candidates, Reviews: r.reviews, Gaps: mapsToGaps(r.gaps)}, nil
 }
 func (r *memoryRepository) ReconcileCoverage(ctx context.Context, id string, asOf time.Time, plan func(SnapshotData) (Summary, []Transition, error)) (Summary, error) {
 	r.mu.Lock()

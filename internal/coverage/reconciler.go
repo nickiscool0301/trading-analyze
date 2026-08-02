@@ -184,7 +184,7 @@ func evidenceVerified(candidate ReportEvidence, required domain.Language) bool {
 		documents = []DocumentEvidence{{Document: candidate.Document, Object: candidate.Object, Publications: legacyPublications(candidate)}}
 	}
 	for _, document := range documents {
-		if document.Object.ScanStatus != "clean" || (document.Document.Language != domain.LanguageVietnamese && document.Document.Language != domain.LanguageBilingual) || document.Document.ReportRevisionID != candidate.Revision.ID || candidate.Revision.FinancialReportID != candidate.Report.ID {
+		if document.Object.ScanStatus != "clean" || document.Document.ObjectSHA256 == "" || document.Document.ObjectSHA256 != document.Object.SHA256 || (document.Document.Language != domain.LanguageVietnamese && document.Document.Language != domain.LanguageBilingual) || document.Document.ReportRevisionID != candidate.Revision.ID || candidate.Revision.FinancialReportID != candidate.Report.ID {
 			continue
 		}
 		for _, publication := range document.Publications {
@@ -253,6 +253,9 @@ func reviewMatchesExpectation(review domain.ReviewCase, expectation Expectation,
 		found := false
 		for _, candidate := range candidates {
 			if candidate.ID == review.CandidateID {
+				if candidate.IssuerID != expectation.IssuerID {
+					return false
+				}
 				found = true
 				break
 			}

@@ -18,6 +18,10 @@ import (
 
 type Repository struct{ pool *pgxpool.Pool }
 
+// One global xact-scoped lock serializes collection writes and reconciliation in v1.
+// It favors correctness over report-level throughput; finer keys can be introduced later.
+const evidenceAdvisoryLockName = "trading-analyze:financial-report-evidence"
+
 var ErrIdentityConflict = errors.New("supplied ID conflicts with natural-key record")
 
 func identityConflict(operation string, err error) error {
@@ -503,6 +507,9 @@ func (r *Repository) PersistCandidate(ctx context.Context, record domain.Candida
 		return domain.CandidatePersistResult{}, err
 	}
 	defer tx.Rollback(ctx)
+	if err := lockEvidence(ctx, tx); err != nil {
+		return domain.CandidatePersistResult{}, err
+	}
 
 	reportRow := tx.QueryRow(ctx, `INSERT INTO financial_reports (id, issuer_id, fiscal_period_end, period_kind, report_type, scope, assurance)
 VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7)
@@ -842,20 +849,15 @@ LEFT JOIN (publications p JOIN sources s ON s.id=p.source_id AND s.owner_kind IN
 	return out, nil
 }
 
-func (r *Repository) ApplyCoverage(ctx context.Context, transitions []coverage.Transition) error {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if err := applyCoverage(ctx, tx, transitions); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
 type coverageExecutor interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+func lockEvidence(ctx context.Context, exec coverageExecutor) error {
+	if _, err := exec.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, evidenceAdvisoryLockName); err != nil {
+		return fmt.Errorf("lock financial report evidence: %w", err)
+	}
+	return nil
 }
 
 func applyCoverage(ctx context.Context, exec coverageExecutor, transitions []coverage.Transition) error {
@@ -879,9 +881,8 @@ func (r *Repository) ReconcileCoverage(ctx context.Context, snapshotID string, a
 		return coverage.Summary{}, err
 	}
 	defer tx.Rollback(ctx)
-	date := asOf.Format("2006-01-02")
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1 || '|' || $2, 0))`, snapshotID, date); err != nil {
-		return coverage.Summary{}, fmt.Errorf("lock coverage reconciliation: %w", err)
+	if err := lockEvidence(ctx, tx); err != nil {
+		return coverage.Summary{}, err
 	}
 	data, err := r.loadCoverage(ctx, tx, snapshotID, asOf)
 	if err != nil {
