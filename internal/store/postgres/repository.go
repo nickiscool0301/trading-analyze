@@ -1,0 +1,336 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"trading-analyze/internal/domain"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type Repository struct{ pool *pgxpool.Pool }
+
+func New(pool *pgxpool.Pool) *Repository { return &Repository{pool: pool} }
+
+func uuidArg(id string) any {
+	if id == "" {
+		return nil
+	}
+	return id
+}
+
+func jsonValue(value any) ([]byte, error) {
+	if value == nil {
+		return []byte("{}"), nil
+	}
+	b, err := json.Marshal(value)
+	if err != nil {
+		return nil, fmt.Errorf("marshal JSON: %w", err)
+	}
+	return b, nil
+}
+
+func scanIssuer(row pgx.Row) (domain.Issuer, error) {
+	var out domain.Issuer
+	var month, day int16
+	var scopes []string
+	if err := row.Scan(&out.ID, &out.LegalName, &month, &day, &scopes); err != nil {
+		return out, err
+	}
+	out.FiscalYearEndMonth, out.FiscalYearEndDay, out.ExpectedScopes = time.Month(month), int(day), make([]domain.ReportScope, len(scopes))
+	for i := range scopes {
+		out.ExpectedScopes[i] = domain.ReportScope(scopes[i])
+	}
+	return out, nil
+}
+
+func (r *Repository) UpsertIssuer(ctx context.Context, issuer domain.Issuer) (domain.Issuer, error) {
+	scopes := make([]string, len(issuer.ExpectedScopes))
+	for i := range issuer.ExpectedScopes {
+		scopes[i] = string(issuer.ExpectedScopes[i])
+	}
+	if len(scopes) == 0 {
+		scopes = []string{"consolidated", "separate"}
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return domain.Issuer{}, err
+	}
+	defer tx.Rollback(ctx)
+	row := tx.QueryRow(ctx, `INSERT INTO issuers (id, legal_name, fiscal_year_end_month, fiscal_year_end_day, expected_scopes)
+VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, COALESCE(NULLIF($3, 0), 12), COALESCE(NULLIF($4, 0), 31), $5)
+ON CONFLICT (id) DO UPDATE SET legal_name=EXCLUDED.legal_name, fiscal_year_end_month=EXCLUDED.fiscal_year_end_month,
+fiscal_year_end_day=EXCLUDED.fiscal_year_end_day, expected_scopes=EXCLUDED.expected_scopes
+RETURNING id, legal_name, fiscal_year_end_month, fiscal_year_end_day, expected_scopes`, uuidArg(issuer.ID), issuer.LegalName, int16(issuer.FiscalYearEndMonth), int16(issuer.FiscalYearEndDay), scopes)
+	stored, err := scanIssuer(row)
+	if err != nil {
+		return domain.Issuer{}, fmt.Errorf("upsert issuer: %w", err)
+	}
+	if issuer.Ticker != "" || issuer.Venue != "" {
+		for kind, value := range map[string]string{"ticker": issuer.Ticker, "venue": issuer.Venue} {
+			if value == "" {
+				continue
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO issuer_identifiers (issuer_id, kind, value, valid_from) VALUES ($1, $2, $3, CURRENT_DATE) ON CONFLICT (kind, value, valid_from) DO UPDATE SET issuer_id=EXCLUDED.issuer_id`, stored.ID, kind, value); err != nil {
+				return domain.Issuer{}, fmt.Errorf("upsert issuer identifier: %w", err)
+			}
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.Issuer{}, err
+	}
+	stored.Ticker, stored.Venue = issuer.Ticker, issuer.Venue
+	return stored, nil
+}
+
+func (r *Repository) UpsertSource(ctx context.Context, source domain.Source) (domain.Source, error) {
+	row := r.pool.QueryRow(ctx, `INSERT INTO sources (id, issuer_id, owner_kind, name, seed_url, adapter_kind, cadence, allowed_artifact_hosts, enabled)
+VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9)
+ON CONFLICT (id) DO UPDATE SET issuer_id=EXCLUDED.issuer_id, owner_kind=EXCLUDED.owner_kind, name=EXCLUDED.name, seed_url=EXCLUDED.seed_url,
+adapter_kind=EXCLUDED.adapter_kind, cadence=EXCLUDED.cadence, allowed_artifact_hosts=EXCLUDED.allowed_artifact_hosts, enabled=EXCLUDED.enabled
+RETURNING id, COALESCE(issuer_id::text, ''), owner_kind, name, seed_url, adapter_kind, cadence, allowed_artifact_hosts, enabled`, source.ID, uuidArg(source.IssuerID), source.OwnerKind, source.Name, source.SeedURL, source.AdapterKind, source.Cadence, source.AllowedArtifactHosts, source.Enabled)
+	var out domain.Source
+	if err := row.Scan(&out.ID, &out.IssuerID, &out.OwnerKind, &out.Name, &out.SeedURL, &out.AdapterKind, &out.Cadence, &out.AllowedArtifactHosts, &out.Enabled); err != nil {
+		return out, fmt.Errorf("upsert source: %w", err)
+	}
+	out.Ticker = source.Ticker
+	return out, nil
+}
+
+func (r *Repository) CreateUniverseSnapshot(ctx context.Context, snapshot domain.UniverseSnapshot) (domain.UniverseSnapshot, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return domain.UniverseSnapshot{}, err
+	}
+	defer tx.Rollback(ctx)
+	row := tx.QueryRow(ctx, `INSERT INTO universe_snapshots (id, name, announced_at, effective_from, effective_to, evidence_url, evidence_sha256, canonical)
+VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (name, effective_from) DO UPDATE SET announced_at=EXCLUDED.announced_at, effective_to=EXCLUDED.effective_to, evidence_url=EXCLUDED.evidence_url, evidence_sha256=EXCLUDED.evidence_sha256, canonical=EXCLUDED.canonical
+RETURNING id, name, announced_at, effective_from, effective_to, evidence_url, evidence_sha256, canonical`, uuidArg(snapshot.ID), snapshot.Name, snapshot.AnnouncedAt, snapshot.EffectiveFrom, snapshot.EffectiveTo, snapshot.EvidenceURL, snapshot.EvidenceSHA256, snapshot.Canonical)
+	var out domain.UniverseSnapshot
+	if err := row.Scan(&out.ID, &out.Name, &out.AnnouncedAt, &out.EffectiveFrom, &out.EffectiveTo, &out.EvidenceURL, &out.EvidenceSHA256, &out.Canonical); err != nil {
+		return out, err
+	}
+	for _, member := range snapshot.Members {
+		if member.ID == "" {
+			return domain.UniverseSnapshot{}, fmt.Errorf("universe member %q has empty ID", member.LegalName)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO universe_memberships (snapshot_id, issuer_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, out.ID, member.ID); err != nil {
+			return domain.UniverseSnapshot{}, fmt.Errorf("create universe membership: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.UniverseSnapshot{}, err
+	}
+	out.Members = snapshot.Members
+	return out, nil
+}
+
+func (r *Repository) UpsertCandidate(ctx context.Context, candidate domain.Candidate) (domain.Candidate, error) {
+	metadata, err := jsonValue(candidate.Metadata)
+	if err != nil {
+		return domain.Candidate{}, err
+	}
+	row := r.pool.QueryRow(ctx, `INSERT INTO publication_candidates (id, source_id, issuer_id, landing_url, artifact_url, original_title, original_category, published_at, metadata)
+VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9)
+ON CONFLICT (source_id, artifact_url) DO UPDATE SET issuer_id=EXCLUDED.issuer_id, landing_url=EXCLUDED.landing_url, original_title=EXCLUDED.original_title, original_category=EXCLUDED.original_category, published_at=EXCLUDED.published_at, metadata=EXCLUDED.metadata
+RETURNING id, source_id, issuer_id, published_at, landing_url, artifact_url, original_title, original_category, metadata`, uuidArg(candidate.ID), candidate.SourceID, candidate.IssuerID, candidate.LandingURL, candidate.ArtifactURL, candidate.OriginalTitle, candidate.OriginalCategory, candidate.PublishedAt, metadata)
+	return scanCandidate(row)
+}
+
+func scanCandidate(row pgx.Row) (domain.Candidate, error) {
+	var out domain.Candidate
+	var metadata []byte
+	if err := row.Scan(&out.ID, &out.SourceID, &out.IssuerID, &out.PublishedAt, &out.LandingURL, &out.ArtifactURL, &out.OriginalTitle, &out.OriginalCategory, &metadata); err != nil {
+		return out, fmt.Errorf("scan candidate: %w", err)
+	}
+	if err := json.Unmarshal(metadata, &out.Metadata); err != nil {
+		return out, fmt.Errorf("decode candidate metadata: %w", err)
+	}
+	return out, nil
+}
+
+func (r *Repository) UpsertFinancialReport(ctx context.Context, report domain.FinancialReport) (domain.FinancialReport, error) {
+	row := r.pool.QueryRow(ctx, `INSERT INTO financial_reports (id, issuer_id, fiscal_period_end, period_kind, report_type, scope, assurance)
+VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7)
+ON CONFLICT (issuer_id, fiscal_period_end, period_kind, report_type, scope, assurance) DO UPDATE SET issuer_id=EXCLUDED.issuer_id
+RETURNING id, issuer_id, fiscal_period_end, period_kind, report_type, scope, assurance`, uuidArg(report.ID), report.IssuerID, report.FiscalPeriodEnd, report.PeriodKind, report.ReportType, report.Scope, report.Assurance)
+	return scanFinancialReport(row)
+}
+
+func scanFinancialReport(row pgx.Row) (domain.FinancialReport, error) {
+	var out domain.FinancialReport
+	if err := row.Scan(&out.ID, &out.IssuerID, &out.FiscalPeriodEnd, &out.PeriodKind, &out.ReportType, &out.Scope, &out.Assurance); err != nil {
+		return out, fmt.Errorf("scan financial report: %w", err)
+	}
+	return out, nil
+}
+
+func (r *Repository) CreateRevision(ctx context.Context, revision domain.ReportRevision) (domain.ReportRevision, error) {
+	row := r.pool.QueryRow(ctx, `INSERT INTO report_revisions (id, financial_report_id, revision_kind, published_at, supersedes_revision_id)
+VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5::uuid)
+ON CONFLICT (financial_report_id, revision_kind, (COALESCE(published_at, '-infinity'::timestamptz))) DO UPDATE SET supersedes_revision_id=EXCLUDED.supersedes_revision_id
+RETURNING id, financial_report_id, revision_kind, published_at, COALESCE(supersedes_revision_id::text, '')`, uuidArg(revision.ID), revision.FinancialReportID, revision.RevisionKind, revision.PublishedAt, uuidArg(revision.SupersedesRevisionID))
+	var out domain.ReportRevision
+	if err := row.Scan(&out.ID, &out.FinancialReportID, &out.RevisionKind, &out.PublishedAt, &out.SupersedesRevisionID); err != nil {
+		return out, fmt.Errorf("create revision: %w", err)
+	}
+	return out, nil
+}
+
+func (r *Repository) UpsertStoredObject(ctx context.Context, object domain.StoredObject) (domain.StoredObject, error) {
+	row := r.pool.QueryRow(ctx, `INSERT INTO stored_objects (sha256, media_type, byte_length, object_key, scan_status) VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (sha256) DO UPDATE SET media_type=EXCLUDED.media_type, byte_length=EXCLUDED.byte_length, object_key=EXCLUDED.object_key, scan_status=EXCLUDED.scan_status
+RETURNING sha256, media_type, byte_length, object_key, scan_status`, object.SHA256, object.MediaType, object.ByteLength, object.ObjectKey, object.ScanStatus)
+	var out domain.StoredObject
+	if err := row.Scan(&out.SHA256, &out.MediaType, &out.ByteLength, &out.ObjectKey, &out.ScanStatus); err != nil {
+		return out, fmt.Errorf("upsert stored object: %w", err)
+	}
+	return out, nil
+}
+
+func (r *Repository) RecordQuarantineObject(ctx context.Context, object domain.QuarantineObject) (domain.QuarantineObject, error) {
+	row := r.pool.QueryRow(ctx, `INSERT INTO quarantine_objects (sha256, object_key, byte_length, reason) VALUES ($1, $2, $3, $4)
+ON CONFLICT (sha256) DO UPDATE SET object_key=EXCLUDED.object_key, byte_length=EXCLUDED.byte_length, reason=EXCLUDED.reason
+RETURNING sha256, object_key, byte_length, reason`, object.SHA256, object.ObjectKey, object.ByteLength, object.Reason)
+	var out domain.QuarantineObject
+	if err := row.Scan(&out.SHA256, &out.ObjectKey, &out.ByteLength, &out.Reason); err != nil {
+		return out, fmt.Errorf("record quarantine object: %w", err)
+	}
+	return out, nil
+}
+
+func (r *Repository) CreateDocument(ctx context.Context, document domain.Document) (domain.Document, error) {
+	row := r.pool.QueryRow(ctx, `INSERT INTO documents (id, report_revision_id, object_sha256, language) VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4)
+ON CONFLICT (report_revision_id, object_sha256, language) DO UPDATE SET language=EXCLUDED.language
+RETURNING id, report_revision_id, object_sha256, language`, uuidArg(document.ID), document.ReportRevisionID, document.ObjectSHA256, document.Language)
+	var out domain.Document
+	if err := row.Scan(&out.ID, &out.ReportRevisionID, &out.ObjectSHA256, &out.Language); err != nil {
+		return out, fmt.Errorf("create document: %w", err)
+	}
+	return out, nil
+}
+
+func (r *Repository) CreatePublication(ctx context.Context, publication domain.Publication) (domain.Publication, error) {
+	headers, err := jsonValue(publication.ResponseHeaders)
+	if err != nil {
+		return domain.Publication{}, err
+	}
+	row := r.pool.QueryRow(ctx, `INSERT INTO publications (id, source_id, document_id, landing_url, artifact_url, final_url, published_at, retrieved_at, original_title, original_category, response_headers)
+VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+ON CONFLICT (source_id, artifact_url, document_id) DO UPDATE SET landing_url=EXCLUDED.landing_url, final_url=EXCLUDED.final_url, published_at=EXCLUDED.published_at, retrieved_at=EXCLUDED.retrieved_at, original_title=EXCLUDED.original_title, original_category=EXCLUDED.original_category, response_headers=EXCLUDED.response_headers
+RETURNING id, source_id, document_id, landing_url, artifact_url, final_url, published_at, retrieved_at, original_title, original_category, response_headers`, uuidArg(publication.ID), publication.SourceID, publication.DocumentID, publication.LandingURL, publication.ArtifactURL, publication.FinalURL, publication.PublishedAt, publication.RetrievedAt, publication.OriginalTitle, publication.OriginalCategory, headers)
+	var out domain.Publication
+	var raw []byte
+	if err := row.Scan(&out.ID, &out.SourceID, &out.DocumentID, &out.LandingURL, &out.ArtifactURL, &out.FinalURL, &out.PublishedAt, &out.RetrievedAt, &out.OriginalTitle, &out.OriginalCategory, &raw); err != nil {
+		return out, fmt.Errorf("create publication: %w", err)
+	}
+	if err := json.Unmarshal(raw, &out.ResponseHeaders); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+func summaryJSON(run domain.CollectionRun) ([]byte, error) { return jsonValue(run.Summary) }
+
+func (r *Repository) StartRun(ctx context.Context, run domain.CollectionRun) (domain.CollectionRun, error) {
+	cursor, err := jsonValue(run.Cursor)
+	if err != nil {
+		return domain.CollectionRun{}, err
+	}
+	summary, err := summaryJSON(run)
+	if err != nil {
+		return domain.CollectionRun{}, err
+	}
+	row := r.pool.QueryRow(ctx, `INSERT INTO collection_runs (id, source_id, issuer_id, window_start, window_end, cursor, page_fingerprint, status, summary, started_at, finished_at)
+VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11)
+RETURNING id, source_id, COALESCE(issuer_id::text, ''), window_start, window_end, cursor, COALESCE(page_fingerprint, ''), status, summary, started_at, finished_at`, uuidArg(run.ID), run.SourceID, uuidArg(run.IssuerID), run.WindowStart, run.WindowEnd, cursor, run.PageFingerprint, run.Status, summary, run.StartedAt, run.FinishedAt)
+	return scanRun(row)
+}
+
+func (r *Repository) FinishRun(ctx context.Context, run domain.CollectionRun) (domain.CollectionRun, error) {
+	cursor, err := jsonValue(run.Cursor)
+	if err != nil {
+		return domain.CollectionRun{}, err
+	}
+	summary, err := summaryJSON(run)
+	if err != nil {
+		return domain.CollectionRun{}, err
+	}
+	row := r.pool.QueryRow(ctx, `UPDATE collection_runs SET cursor=$2, page_fingerprint=$3, status=$4, summary=$5, finished_at=$6 WHERE id=$1 RETURNING id, source_id, COALESCE(issuer_id::text, ''), window_start, window_end, cursor, COALESCE(page_fingerprint, ''), status, summary, started_at, finished_at`, run.ID, cursor, run.PageFingerprint, run.Status, summary, run.FinishedAt)
+	return scanRun(row)
+}
+
+func scanRun(row pgx.Row) (domain.CollectionRun, error) {
+	var out domain.CollectionRun
+	var cursor, summary []byte
+	if err := row.Scan(&out.ID, &out.SourceID, &out.IssuerID, &out.WindowStart, &out.WindowEnd, &cursor, &out.PageFingerprint, &out.Status, &summary, &out.StartedAt, &out.FinishedAt); err != nil {
+		return out, fmt.Errorf("scan collection run: %w", err)
+	}
+	if err := json.Unmarshal(cursor, &out.Cursor); err != nil {
+		return out, err
+	}
+	if err := json.Unmarshal(summary, &out.Summary); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+func (r *Repository) UpsertCoverageGap(ctx context.Context, gap domain.CoverageGap) (domain.CoverageGap, error) {
+	row := r.pool.QueryRow(ctx, `INSERT INTO coverage_gaps (id, issuer_id, fiscal_period_end, period_kind, scope, assurance, reason, status) VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (issuer_id, fiscal_period_end, period_kind, scope, assurance) DO UPDATE SET reason=EXCLUDED.reason, status=EXCLUDED.status
+RETURNING id, issuer_id, fiscal_period_end, period_kind, scope, assurance, reason, status`, uuidArg(gap.ID), gap.IssuerID, gap.FiscalPeriodEnd, gap.PeriodKind, gap.Scope, gap.Assurance, gap.Reason, gap.Status)
+	var out domain.CoverageGap
+	if err := row.Scan(&out.ID, &out.IssuerID, &out.FiscalPeriodEnd, &out.PeriodKind, &out.Scope, &out.Assurance, &out.Reason, &out.Status); err != nil {
+		return out, fmt.Errorf("upsert coverage gap: %w", err)
+	}
+	return out, nil
+}
+
+func (r *Repository) CreateReviewCase(ctx context.Context, review domain.ReviewCase) (domain.ReviewCase, error) {
+	details, err := jsonValue(review.Details)
+	if err != nil {
+		return domain.ReviewCase{}, err
+	}
+	var resolution any
+	if review.Resolution != nil {
+		resolution, err = jsonValue(review.Resolution)
+		if err != nil {
+			return domain.ReviewCase{}, err
+		}
+	}
+	row := r.pool.QueryRow(ctx, `INSERT INTO review_cases (id, kind, status, source_id, issuer_id, candidate_id, coverage_gap_id, details, resolution, created_at, resolved_at)
+VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5::uuid, $6::uuid, $7::uuid, $8, $9, COALESCE($10, now()), $11)
+RETURNING id, kind, status, COALESCE(source_id, ''), COALESCE(issuer_id::text, ''), COALESCE(candidate_id::text, ''), COALESCE(coverage_gap_id::text, ''), details, resolution, created_at, resolved_at`, uuidArg(review.ID), review.Kind, review.Status, nullString(review.SourceID), uuidArg(review.IssuerID), uuidArg(review.CandidateID), uuidArg(review.CoverageGapID), details, resolution, nullableTime(review.CreatedAt), review.ResolvedAt)
+	var out domain.ReviewCase
+	var detailsRaw, resolutionRaw []byte
+	if err := row.Scan(&out.ID, &out.Kind, &out.Status, &out.SourceID, &out.IssuerID, &out.CandidateID, &out.CoverageGapID, &detailsRaw, &resolutionRaw, &out.CreatedAt, &out.ResolvedAt); err != nil {
+		return out, fmt.Errorf("create review case: %w", err)
+	}
+	if err := json.Unmarshal(detailsRaw, &out.Details); err != nil {
+		return out, err
+	}
+	if resolutionRaw != nil {
+		if err := json.Unmarshal(resolutionRaw, &out.Resolution); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
+func nullString(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
+}
+func nullableTime(value time.Time) any {
+	if value.IsZero() {
+		return nil
+	}
+	return value
+}
