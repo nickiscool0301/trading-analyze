@@ -56,7 +56,7 @@ func VerifiedKey(sha string) string {
 
 func (s *Store) PutVerified(ctx context.Context, result validate.Result) (string, error) {
 	key := VerifiedKey(result.SHA256)
-	if key == "" || result.ByteLength != int64(len(result.Bytes)) {
+	if key == "" || result.ByteLength != int64(len(result.Bytes)) || hashBytes(result.Bytes) != result.SHA256 {
 		return "", errors.New("invalid verified result")
 	}
 	if exists, err := s.Exists(ctx, s.verifiedBucket, key); err != nil {
@@ -69,12 +69,17 @@ func (s *Store) PutVerified(ctx context.Context, result validate.Result) (string
 }
 
 func (s *Store) PutQuarantine(ctx context.Context, rejected validate.Rejected) (string, error) {
-	if !rejected.SafeToQuarantine || VerifiedKey(rejected.SHA256) == "" || rejected.ByteLength != int64(len(rejected.Bytes)) {
+	if !rejected.SafeToQuarantine || VerifiedKey(rejected.SHA256) == "" || rejected.ByteLength != int64(len(rejected.Bytes)) || hashBytes(rejected.Bytes) != rejected.SHA256 {
 		return "", errors.New("rejected payload is not safe to quarantine")
 	}
 	key := path.Join("quarantine", time.Now().UTC().Format("2006-01-02"), rejected.SHA256)
 	_, err := s.client.PutObject(ctx, s.quarantineBucket, key, bytes.NewReader(rejected.Bytes), rejected.ByteLength, minio.PutObjectOptions{ContentType: "application/octet-stream"})
 	return key, err
+}
+
+func hashBytes(payload []byte) string {
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])
 }
 
 func (s *Store) Exists(ctx context.Context, bucket, key string) (bool, error) {

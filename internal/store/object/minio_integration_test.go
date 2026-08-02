@@ -28,6 +28,44 @@ func TestPutQuarantineRejectsUnsafePayloadBeforeStorage(t *testing.T) {
 	}
 }
 
+func TestPutVerifiedRejectsHashAndByteLengthMismatchesBeforeStorage(t *testing.T) {
+	store := &Store{}
+	payload := []byte("%PDF-1.7 immutable")
+	validHash := fmt.Sprintf("%x", sha256.Sum256(payload))
+	for _, test := range []struct {
+		name   string
+		result validate.Result
+	}{
+		{name: "hash", result: validate.Result{SHA256: strings.Repeat("a", 64), MediaType: "application/pdf", ByteLength: int64(len(payload)), Bytes: payload}},
+		{name: "byte length", result: validate.Result{SHA256: validHash, MediaType: "application/pdf", ByteLength: int64(len(payload) + 1), Bytes: payload}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := store.PutVerified(context.Background(), test.result); err == nil {
+				t.Fatal("PutVerified accepted mismatched content metadata")
+			}
+		})
+	}
+}
+
+func TestPutQuarantineRejectsHashAndByteLengthMismatchesBeforeStorage(t *testing.T) {
+	store := &Store{}
+	payload := []byte("safe diagnostic payload")
+	validHash := fmt.Sprintf("%x", sha256.Sum256(payload))
+	for _, test := range []struct {
+		name     string
+		rejected validate.Rejected
+	}{
+		{name: "hash", rejected: validate.Rejected{SHA256: strings.Repeat("a", 64), ByteLength: int64(len(payload)), Bytes: payload, SafeToQuarantine: true}},
+		{name: "byte length", rejected: validate.Rejected{SHA256: validHash, ByteLength: int64(len(payload) + 1), Bytes: payload, SafeToQuarantine: true}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := store.PutQuarantine(context.Background(), test.rejected); err == nil {
+				t.Fatal("PutQuarantine accepted mismatched content metadata")
+			}
+		})
+	}
+}
+
 func TestMinIOVerifiedWritesAreIdempotentAndSeparatedFromQuarantine(t *testing.T) {
 	client, endpoint := testutil.NewMinIO(t)
 	store, err := NewWithClient(context.Background(), client, "verified", "quarantine")
@@ -67,5 +105,16 @@ func TestMinIOVerifiedWritesAreIdempotentAndSeparatedFromQuarantine(t *testing.T
 	}
 	if verifiedExists {
 		t.Fatalf("quarantine key appeared in verified bucket: %q", quarantineKey)
+	}
+	notFound, err := store.Exists(context.Background(), store.VerifiedBucket(), "missing/object")
+	if err != nil || notFound {
+		t.Fatalf("missing object exists=%v err=%v", notFound, err)
+	}
+	if err := store.Delete(context.Background(), store.VerifiedBucket(), first); err != nil {
+		t.Fatal(err)
+	}
+	deleted, err := store.Exists(context.Background(), store.VerifiedBucket(), first)
+	if err != nil || deleted {
+		t.Fatalf("deleted object exists=%v err=%v", deleted, err)
 	}
 }

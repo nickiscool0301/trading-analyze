@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -132,5 +133,64 @@ func TestClamAVScanHonorsContextDeadline(t *testing.T) {
 	_, err = NewClamAV(listener.Addr().String(), time.Second).Scan(ctx, strings.NewReader("x"))
 	if err == nil || !strings.Contains(err.Error(), "context deadline exceeded") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestClamAVScanCancellationInterruptsBlockedSocket(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	accepted := make(chan struct{})
+	framed := make(chan struct{})
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+		close(accepted)
+		reader := bufio.NewReader(conn)
+		_, _ = reader.ReadBytes(0)
+		for {
+			var size uint32
+			if binary.Read(reader, binary.BigEndian, &size) != nil {
+				return
+			}
+			if size == 0 {
+				break
+			}
+			_, _ = io.CopyN(io.Discard, reader, int64(size))
+		}
+		close(framed)
+		_, _ = io.Copy(io.Discard, reader)
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, scanErr := NewClamAV(listener.Addr().String(), 5*time.Second).Scan(ctx, strings.NewReader("payload"))
+		result <- scanErr
+	}()
+	select {
+	case <-accepted:
+	case <-time.After(time.Second):
+		t.Fatal("scanner did not connect")
+	}
+	select {
+	case <-framed:
+	case <-time.After(time.Second):
+		t.Fatal("scanner did not finish INSTREAM framing")
+	}
+	cancel()
+	select {
+	case scanErr := <-result:
+		if !errors.Is(scanErr, context.Canceled) {
+			t.Fatalf("error = %v, want context.Canceled", scanErr)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("scan remained blocked after cancellation")
 	}
 }

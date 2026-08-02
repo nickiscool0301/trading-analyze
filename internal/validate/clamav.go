@@ -27,15 +27,24 @@ func (c ClamAV) Scan(ctx context.Context, r io.Reader) (ScanStatus, error) {
 		return ScanError, err
 	}
 	defer conn.Close()
+	stopClose := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-stopClose:
+		}
+	}()
+	defer close(stopClose)
 	deadline := time.Now().Add(c.timeout)
 	if contextDeadline, ok := ctx.Deadline(); ok && contextDeadline.Before(deadline) {
 		deadline = contextDeadline
 	}
 	if err := conn.SetDeadline(deadline); err != nil {
-		return ScanError, err
+		return ScanError, scanContextError(ctx, err)
 	}
 	if _, err := io.WriteString(conn, "zINSTREAM\x00"); err != nil {
-		return ScanError, err
+		return ScanError, scanContextError(ctx, err)
 	}
 	chunk := make([]byte, 32*1024)
 	for {
@@ -47,10 +56,10 @@ func (c ClamAV) Scan(ctx context.Context, r io.Reader) (ScanStatus, error) {
 			var size [4]byte
 			binary.BigEndian.PutUint32(size[:], uint32(n))
 			if _, err := conn.Write(size[:]); err != nil {
-				return ScanError, err
+				return ScanError, scanContextError(ctx, err)
 			}
 			if _, err := conn.Write(chunk[:n]); err != nil {
-				return ScanError, err
+				return ScanError, scanContextError(ctx, err)
 			}
 		}
 		if readErr == io.EOF {
@@ -61,7 +70,7 @@ func (c ClamAV) Scan(ctx context.Context, r io.Reader) (ScanStatus, error) {
 		}
 	}
 	if _, err := conn.Write([]byte{0, 0, 0, 0}); err != nil {
-		return ScanError, err
+		return ScanError, scanContextError(ctx, err)
 	}
 	response, err := bufio.NewReader(conn).ReadString('\n')
 	if err != nil {
@@ -71,7 +80,7 @@ func (c ClamAV) Scan(ctx context.Context, r io.Reader) (ScanStatus, error) {
 		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
 			return ScanError, context.DeadlineExceeded
 		}
-		return ScanError, err
+		return ScanError, scanContextError(ctx, err)
 	}
 	switch {
 	case strings.HasSuffix(response, " OK\n"):
@@ -83,4 +92,11 @@ func (c ClamAV) Scan(ctx context.Context, r io.Reader) (ScanStatus, error) {
 	default:
 		return ScanError, fmt.Errorf("clamav: unexpected response %q", response)
 	}
+}
+
+func scanContextError(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	return err
 }
