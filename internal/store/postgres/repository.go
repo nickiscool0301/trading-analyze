@@ -86,7 +86,7 @@ RETURNING id, legal_name, fiscal_year_end_month, fiscal_year_end_day, expected_s
 			if value == "" {
 				continue
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO issuer_identifiers (issuer_id, kind, value, valid_from) VALUES ($1, $2, $3, CURRENT_DATE) ON CONFLICT (kind, value, valid_from) DO UPDATE SET issuer_id=EXCLUDED.issuer_id`, stored.ID, kind, value); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO issuer_identifiers (issuer_id, kind, value, valid_from) VALUES ($1, $2, $3, CURRENT_DATE) ON CONFLICT DO NOTHING`, stored.ID, kind, value); err != nil {
 				return domain.Issuer{}, fmt.Errorf("upsert issuer identifier: %w", err)
 			}
 		}
@@ -113,10 +113,14 @@ RETURNING id, COALESCE(issuer_id::text, ''), owner_kind, name, seed_url, adapter
 }
 
 func (r *Repository) CreateUniverseSnapshot(ctx context.Context, snapshot domain.UniverseSnapshot) (domain.UniverseSnapshot, error) {
-	return r.SyncUniverse(ctx, snapshot)
+	return r.syncUniverse(ctx, snapshot, false)
 }
 
 func (r *Repository) SyncUniverse(ctx context.Context, snapshot domain.UniverseSnapshot) (domain.UniverseSnapshot, error) {
+	return r.syncUniverse(ctx, snapshot, true)
+}
+
+func (r *Repository) syncUniverse(ctx context.Context, snapshot domain.UniverseSnapshot, requireVN30 bool) (domain.UniverseSnapshot, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return domain.UniverseSnapshot{}, err
@@ -128,10 +132,7 @@ func (r *Repository) SyncUniverse(ctx context.Context, snapshot domain.UniverseS
 		if member.ID != "" {
 			issuer, err = scanIssuer(tx.QueryRow(ctx, `SELECT id, legal_name, fiscal_year_end_month, fiscal_year_end_day, expected_scopes FROM issuers WHERE id=$1`, member.ID))
 		} else {
-			issuer, err = scanIssuer(tx.QueryRow(ctx, `SELECT i.id, i.legal_name, i.fiscal_year_end_month, i.fiscal_year_end_day, i.expected_scopes FROM issuers i JOIN issuer_identifiers x ON x.issuer_id=i.id WHERE x.kind='ticker' AND x.value=$1 ORDER BY x.valid_from DESC LIMIT 1`, member.Ticker))
-			if errors.Is(err, pgx.ErrNoRows) {
-				issuer, err = scanIssuer(tx.QueryRow(ctx, `INSERT INTO issuers (legal_name) VALUES ($1) RETURNING id, legal_name, fiscal_year_end_month, fiscal_year_end_day, expected_scopes`, member.LegalName))
-			}
+			issuer, err = resolveIssuerAt(tx, ctx, member, snapshot.EffectiveFrom, snapshot.EffectiveTo)
 		}
 		if err != nil {
 			return domain.UniverseSnapshot{}, fmt.Errorf("resolve issuer %q: %w", member.LegalName, err)
@@ -146,6 +147,13 @@ func (r *Repository) SyncUniverse(ctx context.Context, snapshot domain.UniverseS
 		}
 		issuer.Ticker, issuer.Venue = member.Ticker, member.Venue
 		resolved = append(resolved, issuer)
+	}
+	issuerIDs := make(map[string]struct{}, len(resolved))
+	for _, issuer := range resolved {
+		issuerIDs[issuer.ID] = struct{}{}
+	}
+	if requireVN30 && (len(resolved) != 30 || len(issuerIDs) != 30) {
+		return domain.UniverseSnapshot{}, domain.ErrUniverseCardinality
 	}
 	row := tx.QueryRow(ctx, `INSERT INTO universe_snapshots (id, name, announced_at, effective_from, effective_to, evidence_url, evidence_sha256, evidence_object_key, canonical)
 VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9)
@@ -201,15 +209,65 @@ RETURNING id, name, announced_at, effective_from, effective_to, evidence_url, ev
 		}
 	}
 	for _, member := range resolved {
-		if _, err := tx.Exec(ctx, `INSERT INTO universe_memberships (snapshot_id, issuer_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, out.ID, member.ID); err != nil {
-			return domain.UniverseSnapshot{}, fmt.Errorf("create universe membership: %w", err)
+		if inserted {
+			if _, err := tx.Exec(ctx, `INSERT INTO universe_memberships (snapshot_id, issuer_id) VALUES ($1, $2)`, out.ID, member.ID); err != nil {
+				return domain.UniverseSnapshot{}, fmt.Errorf("create universe membership: %w", err)
+			}
 		}
+	}
+	var membershipCount int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM universe_memberships WHERE snapshot_id=$1`, out.ID).Scan(&membershipCount); err != nil {
+		return domain.UniverseSnapshot{}, fmt.Errorf("create universe membership: %w", err)
+	}
+	if membershipCount != len(resolved) || (requireVN30 && len(resolved) != 30) {
+		return domain.UniverseSnapshot{}, domain.ErrUniverseCardinality
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return domain.UniverseSnapshot{}, err
 	}
 	out.Members = resolved
 	return out, nil
+}
+
+func resolveIssuerAt(tx pgx.Tx, ctx context.Context, member domain.Issuer, effectiveFrom time.Time, effectiveTo *time.Time) (domain.Issuer, error) {
+	rows, err := tx.Query(ctx, `SELECT i.id, i.legal_name, i.fiscal_year_end_month, i.fiscal_year_end_day, i.expected_scopes
+FROM issuers i JOIN issuer_identifiers x ON x.issuer_id=i.id
+WHERE x.kind='ticker' AND x.value=$1 AND x.valid_from <= $2::date AND (x.valid_to IS NULL OR x.valid_to >= $2::date)`, member.Ticker, effectiveFrom)
+	if err != nil {
+		return domain.Issuer{}, err
+	}
+	defer rows.Close()
+	var matches []domain.Issuer
+	ids := make(map[string]struct{})
+	for rows.Next() {
+		var issuer domain.Issuer
+		if err := rows.Scan(&issuer.ID, &issuer.LegalName, new(int16), new(int16), new([]string)); err != nil {
+			return domain.Issuer{}, err
+		}
+		matches = append(matches, issuer)
+		ids[issuer.ID] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return domain.Issuer{}, err
+	}
+	if len(ids) > 1 {
+		return domain.Issuer{}, domain.ErrIdentifierConflict
+	}
+	if len(ids) == 1 {
+		var issuer domain.Issuer
+		if err := tx.QueryRow(ctx, `SELECT id, legal_name, fiscal_year_end_month, fiscal_year_end_day, expected_scopes FROM issuers WHERE id=$1`, matches[0].ID).Scan(&issuer.ID, &issuer.LegalName, new(int16), new(int16), new([]string)); err != nil {
+			return domain.Issuer{}, err
+		}
+		return issuer, nil
+	}
+	var overlaps bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM issuer_identifiers WHERE kind='ticker' AND value=$1 AND valid_from <= COALESCE($3::date, 'infinity'::date) AND (valid_to IS NULL OR valid_to >= $2::date))`, member.Ticker, effectiveFrom, effectiveTo).Scan(&overlaps); err != nil {
+		return domain.Issuer{}, err
+	}
+	if overlaps {
+		return domain.Issuer{}, domain.ErrIdentifierConflict
+	}
+	return scanIssuer(tx.QueryRow(ctx, `INSERT INTO issuers (legal_name) VALUES ($1) RETURNING id, legal_name, fiscal_year_end_month, fiscal_year_end_day, expected_scopes`, member.LegalName))
 }
 
 func sameUniverseSnapshot(stored, supplied domain.UniverseSnapshot) bool {

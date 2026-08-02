@@ -1,5 +1,13 @@
 -- +goose Up
-ALTER TABLE universe_snapshots ADD COLUMN evidence_object_key text NOT NULL DEFAULT '';
+ALTER TABLE universe_snapshots ADD COLUMN evidence_object_key text;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM universe_snapshots WHERE evidence_object_key IS NULL OR btrim(evidence_object_key) = '') THEN
+    RAISE EXCEPTION 'universe_snapshots.evidence_object_key requires an explicit backfill before migration can continue';
+  END IF;
+END;
+$$;
+ALTER TABLE universe_snapshots ALTER COLUMN evidence_object_key SET NOT NULL;
 ALTER TABLE collection_runs ADD COLUMN universe_snapshot_id uuid REFERENCES universe_snapshots(id);
 
 CREATE OR REPLACE FUNCTION reject_used_universe_snapshot_update() RETURNS trigger LANGUAGE plpgsql AS $$

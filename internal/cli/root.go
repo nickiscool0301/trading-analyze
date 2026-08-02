@@ -7,5 +7,5 @@ import (
 )
 
 func NewRoot(cfg config.Config) *cobra.Command {
-	return NewRootWithUniverseFactory(cfg, nil)
+	return NewRootWithUniverseFactory(cfg, productionUniverseFactory)
 }

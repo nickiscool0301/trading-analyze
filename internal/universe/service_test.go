@@ -3,6 +3,7 @@ package universe
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -15,7 +16,7 @@ import (
 
 func TestSyncRejectsWrongConstituentCountBeforeFetch(t *testing.T) {
 	fetcher := &fakeFetcher{}
-	svc := New(fetcher, fakeValidator{}, fakeObjects{}, &fakeRepository{})
+	svc := New(fetcher, fakeValidator{}, &fakeObjects{}, &fakeRepository{})
 	_, err := svc.Sync(context.Background(), Input{Name: "VN30", Members: []MemberInput{{Ticker: "ACB"}}})
 	if !errors.Is(err, ErrExpectedThirtyMembers) {
 		t.Fatalf("got %v", err)
@@ -29,7 +30,7 @@ func TestSyncRejectsDuplicateNormalizedTicker(t *testing.T) {
 	members := validMembers()
 	members[0].Ticker = "ACB"
 	members[1].Ticker = " acb "
-	_, err := New(&fakeFetcher{}, fakeValidator{}, fakeObjects{}, &fakeRepository{}).Sync(context.Background(), validInput(members))
+	_, err := New(&fakeFetcher{}, fakeValidator{}, &fakeObjects{}, &fakeRepository{}).Sync(context.Background(), validInput(members))
 	if !errors.Is(err, ErrDuplicateTicker) {
 		t.Fatalf("got %v", err)
 	}
@@ -61,7 +62,7 @@ func TestSyncRejectsInvalidEvidenceURLBeforeFetch(t *testing.T) {
 	fetcher := &fakeFetcher{}
 	input := validInput(validMembers())
 	input.EvidenceURL = "http://example.test/evidence.pdf"
-	_, err := New(fetcher, fakeValidator{}, fakeObjects{}, &fakeRepository{}).Sync(context.Background(), input)
+	_, err := New(fetcher, fakeValidator{}, &fakeObjects{}, &fakeRepository{}).Sync(context.Background(), input)
 	if !errors.Is(err, ErrEvidenceURL) {
 		t.Fatalf("got %v", err)
 	}
@@ -74,6 +75,32 @@ func TestValidateForProductionRequiresCanonicalSnapshot(t *testing.T) {
 	err := ValidateForProduction(domain.UniverseSnapshot{Name: "VN30", Canonical: false})
 	if !errors.Is(err, ErrNonCanonicalSnapshot) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestSyncRejectsCollapsedIssuerMemberships(t *testing.T) {
+	repo := &fakeRepository{snapshot: domain.UniverseSnapshot{Members: []domain.Issuer{{ID: "same"}}}}
+	input := validInput(validMembers())
+	body := &trackingBody{Reader: strings.NewReader("%PDF-verified")}
+	svc := New(&fakeFetcher{response: fetch.Response{Body: body}}, fakeValidator{result: validate.Result{SHA256: "18a44e4002150c81914ba84bad719bc41fed145fd948ca072289ba35e2bb7141", ByteLength: 13, Bytes: []byte("%PDF-verified")}}, &fakeObjects{key: "sha256/key"}, repo)
+	_, err := svc.Sync(context.Background(), input)
+	if !errors.Is(err, ErrIssuerCardinality) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestSyncRetriesAdoptExistingVerifiedEvidenceKey(t *testing.T) {
+	objects := &fakeObjects{key: "sha256/key"}
+	repo := &fakeRepository{err: domain.ErrUniverseConflict}
+	input := validInput(validMembers())
+	result := validate.Result{SHA256: "18a44e4002150c81914ba84bad719bc41fed145fd948ca072289ba35e2bb7141", ByteLength: 13, Bytes: []byte("%PDF-verified")}
+	newService := func() *Service {
+		return New(&fakeFetcher{response: fetch.Response{Body: &trackingBody{Reader: strings.NewReader("%PDF-verified")}}}, fakeValidator{result: result}, objects, repo)
+	}
+	_, _ = newService().Sync(context.Background(), input)
+	_, _ = newService().Sync(context.Background(), input)
+	if objects.calls != 2 || objects.keys[0] != objects.keys[1] {
+		t.Fatalf("evidence adoption calls=%d keys=%v", objects.calls, objects.keys)
 	}
 }
 
@@ -108,14 +135,33 @@ func (f fakeValidator) Validate(context.Context, io.Reader) (validate.Result, er
 	return f.result, f.err
 }
 
-type fakeObjects struct{ key string }
+type fakeObjects struct {
+	key   string
+	calls int
+	keys  []string
+}
 
-func (f fakeObjects) PutVerified(context.Context, validate.Result) (string, error) { return f.key, nil }
+func (f *fakeObjects) PutVerified(context.Context, validate.Result) (string, error) {
+	f.calls++
+	f.keys = append(f.keys, f.key)
+	return f.key, nil
+}
 
-type fakeRepository struct{ snapshot domain.UniverseSnapshot }
+type fakeRepository struct {
+	snapshot domain.UniverseSnapshot
+	err      error
+}
 
 func (f *fakeRepository) SyncUniverse(_ context.Context, snapshot domain.UniverseSnapshot) (domain.UniverseSnapshot, error) {
+	if len(f.snapshot.Members) == 0 && f.err == nil {
+		for i := range snapshot.Members {
+			snapshot.Members[i].ID = fmt.Sprintf("issuer-%d", i)
+		}
+	}
 	f.snapshot = snapshot
+	if f.err != nil {
+		return domain.UniverseSnapshot{}, f.err
+	}
 	return snapshot, nil
 }
 

@@ -6,10 +6,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"trading-analyze/internal/config"
 	"trading-analyze/internal/domain"
+	"trading-analyze/internal/fetch"
+	"trading-analyze/internal/store/object"
+	"trading-analyze/internal/store/postgres"
 	"trading-analyze/internal/universe"
+	"trading-analyze/internal/validate"
 
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
@@ -20,6 +25,31 @@ type UniverseSyncService interface {
 }
 
 type UniverseServiceFactory func(config.Config) (UniverseSyncService, io.Closer, error)
+
+func productionUniverseFactory(cfg config.Config) (UniverseSyncService, io.Closer, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	pool, err := postgres.Open(ctx, cfg)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open PostgreSQL: %w", err)
+	}
+	if err := postgres.Migrate(ctx, pool); err != nil {
+		pool.Close()
+		return nil, nil, fmt.Errorf("migrate PostgreSQL: %w", err)
+	}
+	objects, err := object.New(ctx, cfg)
+	if err != nil {
+		pool.Close()
+		return nil, nil, fmt.Errorf("open object store: %w", err)
+	}
+	validator := validate.New(cfg.MaxDocumentBytes, validate.NewClamAV(cfg.ClamAVAddress, 30*time.Second))
+	service := universe.New(fetch.New(cfg), validator, objects, postgres.New(pool))
+	return service, closeFunc(func() error { pool.Close(); return nil }), nil
+}
+
+type closeFunc func() error
+
+func (f closeFunc) Close() error { return f() }
 
 func NewRootWithUniverseFactory(cfg config.Config, factory UniverseServiceFactory) *cobra.Command {
 	root := &cobra.Command{Use: "collector", Short: "Collect VN30 financial reports", SilenceUsage: true}
@@ -38,7 +68,7 @@ func newUniverseCommand(cfg config.Config, factory UniverseServiceFactory) *cobr
 			}
 			return nil
 		},
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) (runErr error) {
 			if file == "" {
 				return errors.New("--file is required")
 			}
@@ -54,12 +84,15 @@ func newUniverseCommand(cfg config.Config, factory UniverseServiceFactory) *cobr
 			}
 			service, closer, err := factory(cfg)
 			if err != nil {
+				if closer != nil {
+					return fmt.Errorf("create universe sync service: %w", errors.Join(err, closer.Close()))
+				}
 				return fmt.Errorf("create universe sync service: %w", err)
 			}
 			if closer == nil {
 				return errors.New("create universe sync service: nil resource closer")
 			}
-			defer func() { _ = closer.Close() }()
+			defer func() { runErr = errors.Join(runErr, closer.Close()) }()
 			if service == nil {
 				return errors.New("create universe sync service: nil service")
 			}
@@ -86,6 +119,13 @@ func readUniverseInput(path string) (universe.Input, error) {
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&input); err != nil {
 		return universe.Input{}, fmt.Errorf("decode YAML: %w", err)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return universe.Input{}, errors.New("single YAML document required")
+		}
+		return universe.Input{}, fmt.Errorf("read second YAML document: %w", err)
 	}
 	return input, nil
 }

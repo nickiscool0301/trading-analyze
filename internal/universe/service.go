@@ -25,6 +25,7 @@ var (
 	ErrNonCanonicalSnapshot  = errors.New("non-canonical universe snapshot is not allowed for production")
 	ErrNonCanonicalInput     = errors.New("non-canonical universe input requires --allow-noncanonical")
 	ErrUniverseConflict      = domain.ErrUniverseConflict
+	ErrIssuerCardinality     = domain.ErrUniverseCardinality
 )
 
 type Fetcher interface {
@@ -74,8 +75,35 @@ func (s *Service) Sync(ctx context.Context, input Input) (domain.UniverseSnapsho
 	if err != nil {
 		return domain.UniverseSnapshot{}, fmt.Errorf("store verified evidence: %w", err)
 	}
+	if strings.TrimSpace(key) == "" {
+		return domain.UniverseSnapshot{}, errors.New("store verified evidence: empty object key")
+	}
 	snapshot := domain.UniverseSnapshot{Name: input.Name, AnnouncedAt: input.AnnouncedAt, EffectiveFrom: input.EffectiveFrom, EffectiveTo: input.EffectiveTo, EvidenceURL: input.EvidenceURL, EvidenceSHA256: verified.SHA256, EvidenceObjectKey: key, Canonical: input.Canonical, Members: members}
-	return s.repo.SyncUniverse(ctx, snapshot)
+	stored, err := s.repo.SyncUniverse(ctx, snapshot)
+	if err != nil {
+		return domain.UniverseSnapshot{}, err
+	}
+	if err := validateIssuerCardinality(stored.Members); err != nil {
+		return domain.UniverseSnapshot{}, err
+	}
+	return stored, nil
+}
+
+func validateIssuerCardinality(members []domain.Issuer) error {
+	if len(members) != 30 {
+		return ErrIssuerCardinality
+	}
+	seen := make(map[string]struct{}, len(members))
+	for _, member := range members {
+		if member.ID == "" {
+			return ErrIssuerCardinality
+		}
+		if _, exists := seen[member.ID]; exists {
+			return ErrIssuerCardinality
+		}
+		seen[member.ID] = struct{}{}
+	}
+	return nil
 }
 
 func (s *Service) validateAndClose(ctx context.Context, body io.ReadCloser) (validate.Result, error) {
