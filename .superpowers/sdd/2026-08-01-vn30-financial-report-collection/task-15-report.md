@@ -122,6 +122,11 @@ docker compose ps --format json
 Cannot connect to the Docker daemon at unix:///Users/nick/.docker/run/docker.sock. Is the docker daemon running?
 ```
 
+## Final Stream Error Follow-up
+
+- `streamObject` now captures `body.Close()` errors under the same `sync.Once`, joins the watcher before reading the captured error, and applies precedence in order: caller context cancellation/deadline, read/hash error, then close error after a successful read.
+- Added successful-read/close-error and cancellation-close-error regressions; cancellation errors cannot be masked by close failures. Focused race verification passes.
+
 ## Lifecycle Corrections Follow-up
 
 - Restore now runs under `set -euo pipefail`, requires systemd `LoadState=loaded`, requires `sudo systemctl stop` success, and requires `ActiveState=inactive` from `systemctl show` before any restore command. Unknown, failed, permission, supervisor, or status errors abort. Alternate supervisors must provide an equivalent confirmed-inactive gate.

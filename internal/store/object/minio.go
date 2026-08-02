@@ -201,7 +201,8 @@ func streamObject(ctx context.Context, open func(context.Context, string, string
 		return "", 0, err
 	}
 	var closeOnce sync.Once
-	closeBody := func() { closeOnce.Do(func() { _ = body.Close() }) }
+	var closeErr error
+	closeBody := func() { closeOnce.Do(func() { closeErr = body.Close() }) }
 	done := make(chan struct{})
 	watcherDone := make(chan struct{})
 	go func() {
@@ -222,6 +223,9 @@ func streamObject(ctx context.Context, open func(context.Context, string, string
 	}
 	if copyErr != nil {
 		return "", size, copyErr
+	}
+	if closeErr != nil {
+		return "", size, closeErr
 	}
 	return hex.EncodeToString(hasher.Sum(nil)), size, nil
 }

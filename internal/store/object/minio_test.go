@@ -14,6 +14,24 @@ import (
 	"time"
 )
 
+type closeErrorReadCloser struct {
+	reader   io.Reader
+	closeErr error
+}
+
+func (r *closeErrorReadCloser) Read(p []byte) (int, error) { return r.reader.Read(p) }
+func (r *closeErrorReadCloser) Close() error               { return r.closeErr }
+
+func TestStreamObjectReturnsCloseErrorAfterSuccessfulRead(t *testing.T) {
+	want := errors.New("close failed")
+	sha, size, err := streamObject(context.Background(), func(context.Context, string, string, minio.GetObjectOptions) (io.ReadCloser, error) {
+		return &closeErrorReadCloser{reader: bytes.NewReader([]byte("payload")), closeErr: want}, nil
+	}, "verified", "key")
+	if !errors.Is(err, want) || sha != "" || size != int64(len("payload")) {
+		t.Fatalf("sha=%q size=%d err=%v, want close error after successful read", sha, size, err)
+	}
+}
+
 func TestListVerifiedReturnsContentAddressAndMediaMetadata(t *testing.T) {
 	payload := []byte("verified")
 	sum := sha256.Sum256(payload)
@@ -65,6 +83,7 @@ type blockingReadCloser struct {
 	closed     chan struct{}
 	once       sync.Once
 	closeCalls int32
+	closeErr   error
 }
 
 func (r *blockingReadCloser) Read([]byte) (int, error) {
@@ -75,7 +94,7 @@ func (r *blockingReadCloser) Read([]byte) (int, error) {
 func (r *blockingReadCloser) Close() error {
 	atomic.AddInt32(&r.closeCalls, 1)
 	r.once.Do(func() { close(r.closed) })
-	return nil
+	return r.closeErr
 }
 
 func TestStreamObjectCancellationClosesReader(t *testing.T) {
@@ -101,6 +120,26 @@ func TestStreamObjectCancellationClosesReader(t *testing.T) {
 		if atomic.LoadInt32(&reader.closeCalls) != 1 {
 			t.Fatalf("reader close calls = %d, want one", reader.closeCalls)
 		}
+	}
+}
+
+func TestStreamObjectCancellationErrorTakesPrecedenceOverCloseError(t *testing.T) {
+	closeErr := errors.New("close failed during cancellation")
+	reader := &blockingReadCloser{closed: make(chan struct{}), closeErr: closeErr}
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := streamObject(ctx, func(context.Context, string, string, minio.GetObjectOptions) (io.ReadCloser, error) {
+			close(started)
+			return reader, nil
+		}, "verified", "key")
+		done <- err
+	}()
+	<-started
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) || errors.Is(err, closeErr) {
+		t.Fatalf("cancellation error = %v, want context canceled", err)
 	}
 }
 
