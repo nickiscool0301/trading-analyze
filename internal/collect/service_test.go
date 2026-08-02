@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"trading-analyze/internal/adapters"
+	"trading-analyze/internal/adapters/hose"
 	"trading-analyze/internal/classify"
 	"trading-analyze/internal/domain"
 	"trading-analyze/internal/validate"
@@ -133,6 +134,18 @@ func TestRunFailsAdapterAndDiscoveryErrors(t *testing.T) {
 	_, err := fixture.service.Run(context.Background(), fixture.hoseSource, fixture.issuer, fixture.window)
 	if !errors.Is(err, fixture.fetch.discoverErr) || fixture.repo.finishCalls != 1 {
 		t.Fatalf("discovery error=%v finish calls=%d", err, fixture.repo.finishCalls)
+	}
+}
+
+func TestRunCreatesOneSourceReviewForDisclosureDriftAndFinalizes(t *testing.T) {
+	fixture := newServiceFixture([]byte("report"))
+	fixture.fetch.discoverErr = &hose.ErrSourceDrift{Fingerprint: "abc123", HTMLBytes: 42, Reason: "no recognizable records"}
+	summary, err := fixture.service.Run(context.Background(), fixture.hoseSource, fixture.issuer, fixture.window)
+	if err != nil || summary.ReviewCases != 1 || fixture.repo.reviewCases != 1 || fixture.repo.finishCalls != 1 {
+		t.Fatalf("summary=%+v err=%v reviews=%d finishes=%d", summary, err, fixture.repo.reviewCases, fixture.repo.finishCalls)
+	}
+	if fixture.repo.lastReview.CandidateID != "" || fixture.repo.lastReview.IssuerID != "" || fixture.repo.lastReview.Kind != domain.ReviewSourceDrift {
+		t.Fatalf("review=%+v", fixture.repo.lastReview)
 	}
 }
 
@@ -366,6 +379,7 @@ type fakeRepository struct {
 	objectKeys                                                 map[string]bool
 	documentKeys                                               map[string]bool
 	publicationKeys                                            map[string]bool
+	lastReview                                                 domain.ReviewCase
 }
 
 func (r *fakeRepository) StartRun(context.Context, domain.Source, domain.Issuer, adapters.DateWindow) (domain.CollectionRun, error) {
@@ -428,8 +442,9 @@ func (r *fakeRepository) CreatePublication(_ context.Context, p domain.Publicati
 	p.ID = "publication"
 	return p, nil
 }
-func (r *fakeRepository) CreateReviewCase(context.Context, domain.ReviewCase) (domain.ReviewCase, error) {
+func (r *fakeRepository) CreateReviewCase(_ context.Context, review domain.ReviewCase) (domain.ReviewCase, error) {
 	r.reviewCases++
+	r.lastReview = review
 	return domain.ReviewCase{ID: "review"}, nil
 }
 func (r *fakeRepository) PersistCandidate(_ context.Context, record domain.CandidateRecord) (domain.CandidatePersistResult, error) {

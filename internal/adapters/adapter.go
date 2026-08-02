@@ -2,12 +2,23 @@ package adapters
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"time"
 
 	"trading-analyze/internal/domain"
 )
+
+type ErrSourceDrift struct {
+	Fingerprint string
+	HTMLBytes   int
+	Reason      string
+}
+
+func (e *ErrSourceDrift) Error() string {
+	return fmt.Sprintf("source drift: %s (html_sha256=%s html_bytes=%d)", e.Reason, e.Fingerprint, e.HTMLBytes)
+}
 
 type DateWindow struct {
 	From time.Time

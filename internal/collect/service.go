@@ -65,6 +65,13 @@ func (s *Service) Run(ctx context.Context, source domain.Source, issuer domain.I
 	}
 	candidates, err := adapter.Discover(ctx, source, issuer, window)
 	if err != nil {
+		var drift *adapters.ErrSourceDrift
+		if errors.As(err, &drift) {
+			if !s.createReview(ctx, source, domain.Candidate{SourceID: source.ID}, domain.ReviewSourceDrift, err, &summary) {
+				return summary, err
+			}
+			return summary, nil
+		}
 		return summary, err
 	}
 	for _, candidate := range candidates {

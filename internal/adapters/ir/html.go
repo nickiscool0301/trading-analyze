@@ -139,6 +139,9 @@ func hasFinancialStatementToken(value string) bool {
 	tokens := strings.Fields(normalizeText(value))
 	return hasToken(tokens, "bctc") || hasSequence(tokens, []string{"bao", "cao", "tai", "chinh"}) || hasSequence(tokens, []string{"financial", "statement"}) || hasSequence(tokens, []string{"financial", "statements"})
 }
+
+// HasFinancialStatementToken applies the bounded title/container semantics used by adapters.
+func HasFinancialStatementToken(value string) bool { return hasFinancialStatementToken(value) }
 func hasToken(tokens []string, wanted string) bool {
 	for _, token := range tokens {
 		if token == wanted {
