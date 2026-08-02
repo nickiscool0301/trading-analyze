@@ -98,5 +98,24 @@ func (s *Store) Delete(ctx context.Context, bucket, key string) error {
 	return s.client.RemoveObject(ctx, bucket, key, minio.RemoveObjectOptions{})
 }
 
+// ListVerified is bounded so reconciliation cannot turn an object-store outage or
+// unexpectedly large bucket into an unbounded memory operation. It never deletes.
+func (s *Store) ListVerified(ctx context.Context, limit int) ([]VerifiedObject, error) {
+	if limit <= 0 {
+		return nil, errors.New("verified object list limit must be positive")
+	}
+	result := make([]VerifiedObject, 0, limit)
+	for item := range s.client.ListObjects(ctx, s.verifiedBucket, minio.ListObjectsOptions{Prefix: "sha256/", Recursive: true}) {
+		if item.Err != nil {
+			return nil, item.Err
+		}
+		result = append(result, VerifiedObject{Key: item.Key, Size: item.Size})
+		if len(result) == limit {
+			break
+		}
+	}
+	return result, nil
+}
+
 func (s *Store) VerifiedBucket() string   { return s.verifiedBucket }
 func (s *Store) QuarantineBucket() string { return s.quarantineBucket }

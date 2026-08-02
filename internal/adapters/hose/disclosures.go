@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"regexp"
 	"sort"
@@ -85,6 +86,7 @@ type htmlProvider interface {
 type DisclosureAdapter struct {
 	browser DisclosureBrowser
 	fetcher Fetcher
+	logger  *slog.Logger
 }
 
 type Fetcher interface {
@@ -93,8 +95,12 @@ type Fetcher interface {
 
 type ErrSourceDrift = adapters.ErrSourceDrift
 
-func NewDisclosureAdapter(browser DisclosureBrowser, fetcher Fetcher) *DisclosureAdapter {
-	return &DisclosureAdapter{browser: browser, fetcher: fetcher}
+func NewDisclosureAdapter(browser DisclosureBrowser, fetcher Fetcher, loggers ...*slog.Logger) *DisclosureAdapter {
+	var logger *slog.Logger
+	if len(loggers) > 0 {
+		logger = loggers[0]
+	}
+	return &DisclosureAdapter{browser: browser, fetcher: fetcher, logger: logger}
 }
 
 func (a *DisclosureAdapter) Discover(ctx context.Context, source domain.Source, issuer domain.Issuer, window adapters.DateWindow) ([]domain.Candidate, error) {

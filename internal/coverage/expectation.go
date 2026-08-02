@@ -119,6 +119,7 @@ func addMonthsEnd(value time.Time, months int) time.Time {
 	}
 	return monthEnd(target.Year(), target.Month(), day)
 }
+
 // NormalizeAsOf defines the reconciliation business calendar as UTC dates.
 // Callers may provide any location; the instant is converted to UTC before its date is taken.
 func NormalizeAsOf(value time.Time) time.Time {

@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"log/slog"
 	"math/rand"
 	"net/http"
 	"net/url"
@@ -76,6 +77,13 @@ func WithRobotsRetryWindow(d time.Duration) Option {
 }
 func WithRobotsDisabled() Option              { return func(c *Client) { c.robotsDisabled = true } }
 func WithRobotsUserAgent(agent string) Option { return func(c *Client) { c.userAgent = agent } }
+func WithLogger(logger *slog.Logger) Option {
+	return func(c *Client) {
+		if logger != nil {
+			c.logger = logger
+		}
+	}
+}
 
 type hostState struct {
 	limiter *rate.Limiter
@@ -99,6 +107,7 @@ type Client struct {
 	robots             map[string]robotsEntry
 	robotsFlights      map[string]*robotsFlight
 	maxRedirects       int
+	logger             *slog.Logger
 }
 
 func New(cfg config.Config, options ...Option) *Client {
@@ -112,6 +121,7 @@ func New(cfg config.Config, options ...Option) *Client {
 		perHostRPS: rps, perHostConcurrency: 1,
 		maxAttempts: 3, backoff: time.Second, robotsRetryWindow: time.Hour,
 		now: time.Now, hosts: make(map[string]*hostState), robots: make(map[string]robotsEntry), robotsFlights: make(map[string]*robotsFlight), maxRedirects: 10,
+		logger: slog.Default(),
 	}
 	defaultHTTPClient := *http.DefaultClient
 	if defaultHTTPClient.Timeout == 0 {
@@ -137,6 +147,7 @@ func (c *Client) Get(ctx context.Context, rawURL string) (Response, error) {
 }
 
 func (c *Client) GetConditional(ctx context.Context, request Request) (Response, error) {
+	c.logger.Debug("fetch started")
 	target, err := validateURL(request.URL)
 	if err != nil {
 		return Response{}, err

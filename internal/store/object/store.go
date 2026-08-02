@@ -7,3 +7,8 @@ type Store struct {
 	verifiedBucket   string
 	quarantineBucket string
 }
+
+type VerifiedObject struct {
+	Key  string
+	Size int64
+}

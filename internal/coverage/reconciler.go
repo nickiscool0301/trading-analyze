@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"time"
 
@@ -65,11 +66,21 @@ type Summary struct {
 	GapsByReason map[domain.GapReason]int
 }
 
-type Reconciler struct{ repo Repository }
+type Reconciler struct {
+	repo   Repository
+	logger *slog.Logger
+}
 
-func New(repo Repository) *Reconciler { return &Reconciler{repo: repo} }
+func New(repo Repository, loggers ...*slog.Logger) *Reconciler {
+	logger := slog.Default()
+	if len(loggers) > 0 && loggers[0] != nil {
+		logger = loggers[0]
+	}
+	return &Reconciler{repo: repo, logger: logger}
+}
 
 func (r *Reconciler) Reconcile(ctx context.Context, snapshotID string, asOf time.Time, completedYears int) (Summary, error) {
+	r.logger.Info("coverage reconciliation started", "snapshot_id", snapshotID)
 	if err := ctx.Err(); err != nil {
 		return Summary{}, err
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"regexp"
 	"sort"
@@ -25,9 +26,18 @@ type Fetcher interface {
 	Get(context.Context, string) (fetch.Response, error)
 }
 
-type HTMLAdapter struct{ fetcher Fetcher }
+type HTMLAdapter struct {
+	fetcher Fetcher
+	logger  *slog.Logger
+}
 
-func NewHTMLAdapter(fetcher Fetcher) *HTMLAdapter { return &HTMLAdapter{fetcher: fetcher} }
+func NewHTMLAdapter(fetcher Fetcher, loggers ...*slog.Logger) *HTMLAdapter {
+	var logger *slog.Logger
+	if len(loggers) > 0 {
+		logger = loggers[0]
+	}
+	return &HTMLAdapter{fetcher: fetcher, logger: logger}
+}
 
 func (a *HTMLAdapter) Discover(ctx context.Context, source domain.Source, issuer domain.Issuer, window adapters.DateWindow) ([]domain.Candidate, error) {
 	if a == nil || a.fetcher == nil {

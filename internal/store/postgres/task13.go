@@ -21,10 +21,122 @@ type ReviewFilter struct {
 	Kind     domain.ReviewKind
 	SourceID string
 	IssuerID string
+	Ticker   string
 }
 
 type StatusCounts struct{ Sources, Runs, Documents, CoverageGaps, ReviewCases int }
-type OrphanCounts struct{ StoredObjects, Publications, Documents int }
+type OrphanCounts struct{ StoredObjects, Publications, Documents, MissingObjects, UnadoptedObjects, Reviews int }
+
+func (r *Repository) ActiveSnapshot(ctx context.Context, asOf time.Time) (domain.UniverseSnapshot, error) {
+	var snapshot domain.UniverseSnapshot
+	date := asOf.UTC().Format("2006-01-02")
+	if err := r.pool.QueryRow(ctx, `SELECT id, name, announced_at, effective_from, effective_to, evidence_url, evidence_sha256, evidence_object_key, canonical FROM universe_snapshots WHERE effective_from <= $1 AND (effective_to IS NULL OR effective_to >= $1) ORDER BY effective_from DESC, id DESC LIMIT 1`, date).Scan(&snapshot.ID, &snapshot.Name, &snapshot.AnnouncedAt, &snapshot.EffectiveFrom, &snapshot.EffectiveTo, &snapshot.EvidenceURL, &snapshot.EvidenceSHA256, &snapshot.EvidenceObjectKey, &snapshot.Canonical); err != nil {
+		return snapshot, err
+	}
+	rows, err := r.pool.Query(ctx, `SELECT i.id, i.legal_name, i.fiscal_year_end_month, i.fiscal_year_end_day, i.expected_scopes, COALESCE(x.value, '') FROM universe_memberships m JOIN issuers i ON i.id=m.issuer_id LEFT JOIN LATERAL (SELECT value FROM issuer_identifiers WHERE issuer_id=i.id AND kind='ticker' AND valid_from <= $2::date AND (valid_to IS NULL OR valid_to >= $2::date) ORDER BY valid_from DESC LIMIT 1) x ON true WHERE m.snapshot_id=$1 ORDER BY i.id`, snapshot.ID, date)
+	if err != nil {
+		return snapshot, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var issuer domain.Issuer
+		var month, day int16
+		var scopes []string
+		if scanErr := rows.Scan(&issuer.ID, &issuer.LegalName, &month, &day, &scopes, &issuer.Ticker); scanErr != nil {
+			return snapshot, scanErr
+		}
+		issuer.FiscalYearEndMonth, issuer.FiscalYearEndDay = time.Month(month), int(day)
+		issuer.ExpectedScopes = make([]domain.ReportScope, len(scopes))
+		for i := range scopes {
+			issuer.ExpectedScopes[i] = domain.ReportScope(scopes[i])
+		}
+		snapshot.Members = append(snapshot.Members, issuer)
+	}
+	return snapshot, rows.Err()
+}
+
+func (r *Repository) DueSources(ctx context.Context, now time.Time) ([]domain.Source, error) {
+	rows, err := r.pool.Query(ctx, `SELECT s.id, COALESCE(s.issuer_id::text, ''), s.owner_kind, s.name, s.seed_url, s.adapter_kind, s.cadence, s.allowed_artifact_hosts, s.enabled, COALESCE(x.value, '') FROM sources s LEFT JOIN LATERAL (SELECT value FROM issuer_identifiers WHERE issuer_id=s.issuer_id AND kind='ticker' AND valid_from <= $1::date AND (valid_to IS NULL OR valid_to >= $1::date) ORDER BY valid_from DESC LIMIT 1) x ON true LEFT JOIN LATERAL (SELECT finished_at FROM collection_runs WHERE source_id=s.id AND status='succeeded' ORDER BY finished_at DESC LIMIT 1) last ON true WHERE s.enabled AND (s.owner_kind='exchange' OR last.finished_at IS NULL OR (s.owner_kind='issuer_ir' AND last.finished_at < $2 - interval '7 days')) ORDER BY s.id`, now.UTC().Format("2006-01-02"), now.UTC())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []domain.Source
+	for rows.Next() {
+		var source domain.Source
+		if err := rows.Scan(&source.ID, &source.IssuerID, &source.OwnerKind, &source.Name, &source.SeedURL, &source.AdapterKind, &source.Cadence, &source.AllowedArtifactHosts, &source.Enabled, &source.Ticker); err != nil {
+			return nil, err
+		}
+		result = append(result, source)
+	}
+	return result, rows.Err()
+}
+
+func (r *Repository) AllSources(ctx context.Context, now time.Time) ([]domain.Source, error) {
+	rows, err := r.pool.Query(ctx, `SELECT s.id, COALESCE(s.issuer_id::text, ''), s.owner_kind, s.name, s.seed_url, s.adapter_kind, s.cadence, s.allowed_artifact_hosts, s.enabled, COALESCE(x.value, '') FROM sources s LEFT JOIN LATERAL (SELECT value FROM issuer_identifiers WHERE issuer_id=s.issuer_id AND kind='ticker' AND valid_from <= $1::date AND (valid_to IS NULL OR valid_to >= $1::date) ORDER BY valid_from DESC LIMIT 1) x ON true WHERE s.enabled ORDER BY s.id`, now.UTC().Format("2006-01-02"))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []domain.Source
+	for rows.Next() {
+		var source domain.Source
+		if err := rows.Scan(&source.ID, &source.IssuerID, &source.OwnerKind, &source.Name, &source.SeedURL, &source.AdapterKind, &source.Cadence, &source.AllowedArtifactHosts, &source.Enabled, &source.Ticker); err != nil {
+			return nil, err
+		}
+		result = append(result, source)
+	}
+	return result, rows.Err()
+}
+
+func (r *Repository) IssuerAt(ctx context.Context, ticker string, asOf time.Time) (domain.Issuer, error) {
+	return scanIssuer(r.pool.QueryRow(ctx, `SELECT i.id, i.legal_name, i.fiscal_year_end_month, i.fiscal_year_end_day, i.expected_scopes FROM issuers i JOIN issuer_identifiers x ON x.issuer_id=i.id WHERE x.kind='ticker' AND upper(trim(x.value))=upper(trim($1)) AND x.valid_from <= $2::date AND (x.valid_to IS NULL OR x.valid_to >= $2::date) ORDER BY x.valid_from DESC LIMIT 1`, ticker, asOf.UTC().Format("2006-01-02")))
+}
+
+func (r *Repository) IssuerByID(ctx context.Context, id string) (domain.Issuer, error) {
+	return scanIssuer(r.pool.QueryRow(ctx, `SELECT id, legal_name, fiscal_year_end_month, fiscal_year_end_day, expected_scopes FROM issuers WHERE id=$1`, id))
+}
+
+func (r *Repository) SourceIssuer(ctx context.Context, source domain.Source, asOf time.Time) (domain.Issuer, error) {
+	if source.IssuerID != "" {
+		return scanIssuer(r.pool.QueryRow(ctx, `SELECT id, legal_name, fiscal_year_end_month, fiscal_year_end_day, expected_scopes FROM issuers WHERE id=$1`, source.IssuerID))
+	}
+	return r.IssuerAt(ctx, source.Ticker, asOf)
+}
+
+func (r *Repository) LastSuccessfulRun(ctx context.Context, sourceID, issuerID string) (time.Time, error) {
+	var value *time.Time
+	if err := r.pool.QueryRow(ctx, `SELECT max(finished_at) FROM collection_runs WHERE source_id=$1 AND issuer_id=$2 AND status='succeeded'`, sourceID, uuidArg(issuerID)).Scan(&value); err != nil {
+		return time.Time{}, err
+	}
+	if value == nil {
+		return time.Time{}, nil
+	}
+	return value.UTC(), nil
+}
+
+func (r *Repository) BackfillCursor(ctx context.Context, sourceID, issuerID string) (time.Time, error) {
+	var value *time.Time
+	if err := r.pool.QueryRow(ctx, `SELECT next_window_start FROM collection_cursors WHERE source_id=$1 AND issuer_id=$2`, sourceID, issuerID).Scan(&value); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return time.Time{}, nil
+		}
+		return time.Time{}, err
+	}
+	if value == nil {
+		return time.Time{}, nil
+	}
+	return value.UTC(), nil
+}
+
+func (r *Repository) SaveBackfillCursor(ctx context.Context, sourceID, issuerID string, next time.Time) error {
+	var value any
+	if !next.IsZero() {
+		value = next.UTC().Format("2006-01-02")
+	}
+	_, err := r.pool.Exec(ctx, `INSERT INTO collection_cursors (source_id, issuer_id, next_window_start) VALUES ($1, $2, $3) ON CONFLICT (source_id, issuer_id) DO UPDATE SET next_window_start=EXCLUDED.next_window_start, updated_at=now()`, sourceID, issuerID, value)
+	return err
+}
 
 func (r *Repository) Status(ctx context.Context) (StatusCounts, error) {
 	var out StatusCounts
@@ -39,7 +151,7 @@ func (r *Repository) Status(ctx context.Context) (StatusCounts, error) {
 }
 
 func (r *Repository) ListReviewCases(ctx context.Context, filter ReviewFilter) ([]domain.ReviewCase, error) {
-	rows, err := r.pool.Query(ctx, `SELECT id, kind, status, COALESCE(source_id, ''), COALESCE(issuer_id::text, ''), COALESCE(candidate_id::text, ''), COALESCE(coverage_gap_id::text, ''), details, resolution, created_at, resolved_at FROM review_cases WHERE ($1='' OR status=$1) AND ($2='' OR kind=$2) AND ($3='' OR source_id=$3) AND ($4='' OR issuer_id::text=$4) ORDER BY created_at, id`, string(filter.Status), string(filter.Kind), filter.SourceID, filter.IssuerID)
+	rows, err := r.pool.Query(ctx, `SELECT rc.id, rc.kind, rc.status, COALESCE(rc.source_id, ''), COALESCE(rc.issuer_id::text, ''), COALESCE(rc.candidate_id::text, ''), COALESCE(rc.coverage_gap_id::text, ''), rc.details, rc.resolution, rc.created_at, rc.resolved_at FROM review_cases rc LEFT JOIN LATERAL (SELECT value FROM issuer_identifiers WHERE issuer_id=rc.issuer_id AND kind='ticker' AND valid_from <= CURRENT_DATE AND (valid_to IS NULL OR valid_to >= CURRENT_DATE) ORDER BY valid_from DESC LIMIT 1) x ON true WHERE ($1='' OR rc.status=$1) AND ($2='' OR rc.kind=$2) AND ($3='' OR rc.source_id=$3) AND ($4='' OR rc.issuer_id::text=$4) AND ($5='' OR upper(trim(x.value))=upper(trim($5))) ORDER BY rc.created_at, rc.id`, string(filter.Status), string(filter.Kind), filter.SourceID, filter.IssuerID, filter.Ticker)
 	if err != nil {
 		return nil, err
 	}
@@ -116,5 +228,26 @@ func (r *Repository) ReconcileOrphans(ctx context.Context) (OrphanCounts, error)
 			return OrphanCounts{}, err
 		}
 	}
+	return out, nil
+}
+
+func (r *Repository) ReconcileOrphansWithObjects(ctx context.Context, keys []string) (OrphanCounts, error) {
+	var out OrphanCounts
+	if err := r.pool.QueryRow(ctx, `SELECT count(*) FROM stored_objects WHERE NOT (object_key = ANY($1::text[]))`, keys).Scan(&out.MissingObjects); err != nil {
+		return out, err
+	}
+	if err := r.pool.QueryRow(ctx, `SELECT count(*) FROM unnest($1::text[]) key WHERE NOT EXISTS (SELECT 1 FROM stored_objects WHERE object_key=key)`, keys).Scan(&out.UnadoptedObjects); err != nil {
+		return out, err
+	}
+	rows, err := r.pool.Exec(ctx, `INSERT INTO review_cases (kind, status, details) SELECT 'invalid_document', 'open', jsonb_build_object('object_key', o.object_key, 'reason', 'verified object is missing from object store') FROM stored_objects o WHERE NOT (o.object_key = ANY($1::text[])) AND NOT EXISTS (SELECT 1 FROM review_cases rc WHERE rc.kind='invalid_document' AND rc.status='open' AND rc.details->>'object_key'=o.object_key)`, keys)
+	if err != nil {
+		return out, err
+	}
+	out.Reviews += int(rows.RowsAffected())
+	rows, err = r.pool.Exec(ctx, `INSERT INTO review_cases (kind, status, details) SELECT 'invalid_document', 'open', jsonb_build_object('object_key', key, 'reason', 'verified object has no metadata') FROM unnest($1::text[]) key WHERE NOT EXISTS (SELECT 1 FROM stored_objects WHERE object_key=key) AND NOT EXISTS (SELECT 1 FROM review_cases rc WHERE rc.kind='invalid_document' AND rc.status='open' AND rc.details->>'object_key'=key)`, keys)
+	if err != nil {
+		return out, err
+	}
+	out.Reviews += int(rows.RowsAffected())
 	return out, nil
 }

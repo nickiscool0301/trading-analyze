@@ -3,6 +3,7 @@ package composition
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 
 	"trading-analyze/internal/adapters"
@@ -17,6 +18,7 @@ type Dependencies struct {
 	Fetcher           ir.Fetcher
 	Renderer          ir.Renderer
 	DisclosureBrowser hose.DisclosureBrowser
+	Logger            *slog.Logger
 }
 
 // NewRegistry wires every configured adapter kind with usable dependencies.
@@ -29,9 +31,9 @@ func NewRegistry(deps Dependencies) (adapters.Registry, error) {
 		}
 	}
 	return adapters.NewRegistry(map[domain.AdapterKind]adapters.SourceAdapter{
-		domain.AdapterHTML:            ir.NewHTMLAdapter(deps.Fetcher),
-		domain.AdapterBrowser:         ir.NewBrowserAdapter(deps.Renderer, deps.Fetcher),
-		domain.AdapterHOSEDisclosures: hose.NewDisclosureAdapter(deps.DisclosureBrowser, deps.Fetcher),
+		domain.AdapterHTML:            ir.NewHTMLAdapter(deps.Fetcher, deps.Logger),
+		domain.AdapterBrowser:         ir.NewBrowserAdapter(deps.Renderer, deps.Fetcher, deps.Logger),
+		domain.AdapterHOSEDisclosures: hose.NewDisclosureAdapter(deps.DisclosureBrowser, deps.Fetcher, deps.Logger),
 	}), nil
 }
 

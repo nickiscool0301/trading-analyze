@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"regexp"
 
 	"trading-analyze/internal/adapters"
@@ -19,10 +20,15 @@ type Renderer interface {
 type BrowserAdapter struct {
 	renderer Renderer
 	fetcher  Fetcher
+	logger   *slog.Logger
 }
 
-func NewBrowserAdapter(renderer Renderer, fetcher Fetcher) *BrowserAdapter {
-	return &BrowserAdapter{renderer: renderer, fetcher: fetcher}
+func NewBrowserAdapter(renderer Renderer, fetcher Fetcher, loggers ...*slog.Logger) *BrowserAdapter {
+	var logger *slog.Logger
+	if len(loggers) > 0 {
+		logger = loggers[0]
+	}
+	return &BrowserAdapter{renderer: renderer, fetcher: fetcher, logger: logger}
 }
 func (a *BrowserAdapter) Discover(ctx context.Context, source domain.Source, issuer domain.Issuer, window adapters.DateWindow) ([]domain.Candidate, error) {
 	if a == nil || a.renderer == nil {

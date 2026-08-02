@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"time"
 
 	"trading-analyze/internal/adapters"
@@ -25,10 +26,15 @@ type Service struct {
 	classifier Classifier
 	validator  Validator
 	objects    ObjectStore
+	logger     *slog.Logger
 }
 
-func New(repo Repository, registry AdapterRegistry, classifier Classifier, validator Validator, objects ObjectStore) *Service {
-	return &Service{repo: repo, adapters: registry, classifier: classifier, validator: validator, objects: objects}
+func New(repo Repository, registry AdapterRegistry, classifier Classifier, validator Validator, objects ObjectStore, loggers ...*slog.Logger) *Service {
+	logger := slog.Default()
+	if len(loggers) > 0 && loggers[0] != nil {
+		logger = loggers[0]
+	}
+	return &Service{repo: repo, adapters: registry, classifier: classifier, validator: validator, objects: objects, logger: logger}
 }
 
 func (s *Service) Run(ctx context.Context, source domain.Source, issuer domain.Issuer, window adapters.DateWindow) (summary domain.RunSummary, runErr error) {
@@ -49,11 +55,13 @@ func (s *Service) RunForSnapshot(ctx context.Context, snapshot domain.UniverseSn
 
 // RunWithOptions records explicit development overrides in the durable run summary.
 func (s *Service) RunWithOptions(ctx context.Context, source domain.Source, issuer domain.Issuer, window adapters.DateWindow, options RunOptions) (summary domain.RunSummary, runErr error) {
+	s.logger.Info("collection started", "source_id", source.ID, "issuer_id", issuer.ID)
 	summary.AllowNoncanonical = options.AllowNoncanonical
 	run, err := s.repo.StartRun(ctx, source, issuer, window)
 	if err != nil {
 		return summary, err
 	}
+	s.logger.Info("collection run started", "run_id", run.ID, "source_id", source.ID, "issuer_id", issuer.ID)
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			panicErr := fmt.Errorf("collection panic: %v", recovered)
@@ -68,6 +76,7 @@ func (s *Service) RunWithOptions(ctx context.Context, source domain.Source, issu
 		run.FinishedAt = &finished
 		run.Status = statusFor(summary, runErr)
 		finishErr := finishRun(s.repo, ctx, run, summary, runErr)
+		s.logger.Info("collection run finished", "run_id", run.ID, "source_id", source.ID, "issuer_id", issuer.ID, "status", run.Status)
 		runErr = errors.Join(runErr, finishErr)
 	}()
 
