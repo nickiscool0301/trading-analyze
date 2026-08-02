@@ -18,8 +18,9 @@ import (
 )
 
 type ChromedpBrowser struct {
-	Timeout  time.Duration
-	MaxPages int
+	Timeout     time.Duration
+	MaxPages    int
+	QuietPeriod time.Duration
 }
 
 func (b ChromedpBrowser) Search(ctx context.Context, seedURL, ticker string, window adapters.DateWindow, pattern *regexp.Regexp) ([][]byte, error) {
@@ -56,7 +57,7 @@ func (b ChromedpBrowser) Search(ctx context.Context, seedURL, ticker string, win
 	if err := chromedp.Run(browserCtx, fillSearchForm(ticker, window)); err != nil {
 		return nil, err
 	}
-	if err := waitForPageLifecycle(browserCtx, initialSignature, capture, initialCompleted); err != nil {
+	if err := waitForPageLifecycle(browserCtx, initialSignature, capture, initialCompleted, b.quietPeriod()); err != nil {
 		return nil, err
 	}
 	seenPages := map[string]bool{}
@@ -78,7 +79,7 @@ func (b ChromedpBrowser) Search(ctx context.Context, seedURL, ticker string, win
 			}
 			break
 		}
-		if err := waitForPageLifecycle(browserCtx, signature, capture, completedBeforeClick); err != nil {
+		if err := waitForPageLifecycle(browserCtx, signature, capture, completedBeforeClick, b.quietPeriod()); err != nil {
 			return nil, err
 		}
 	}
@@ -119,8 +120,20 @@ func (b ChromedpBrowser) maxPages() int {
 	return 100
 }
 
+func (b ChromedpBrowser) quietPeriod() time.Duration {
+	if b.QuietPeriod > 0 {
+		return b.QuietPeriod
+	}
+	return 500 * time.Millisecond
+}
+
 func fillSearchForm(ticker string, window adapters.DateWindow) chromedp.Action {
-	return chromedp.Evaluate(fmt.Sprintf(searchControlScript(), ticker, window.From.Format("02/01/2006"), window.To.Format("02/01/2006")), nil)
+	from, to := searchDateValues(window)
+	return chromedp.Evaluate(fmt.Sprintf(searchControlScript(), ticker, from, to), nil)
+}
+
+func searchDateValues(window adapters.DateWindow) (string, string) {
+	return calendarDateUTC(window.From).Format("02/01/2006"), calendarDateUTC(window.To).Format("02/01/2006")
 }
 
 func searchControlScript() string {
@@ -169,10 +182,9 @@ func paginationReady(before, after string, matchingResponseComplete bool) bool {
 	return before != after && matchingResponseComplete
 }
 
-func waitForPageLifecycle(ctx context.Context, before string, capture *jsonCapture, completedBefore uint64) error {
+func waitForPageLifecycle(ctx context.Context, before string, capture *jsonCapture, completedBefore uint64, quietPeriod time.Duration) error {
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
-	stableSince := time.Time{}
 	for {
 		signature, err := pageSignature(ctx)
 		if err != nil {
@@ -181,11 +193,7 @@ func waitForPageLifecycle(ctx context.Context, before string, capture *jsonCaptu
 		if err := capture.transitionError(); err != nil {
 			return err
 		}
-		if signature != before && stableSince.IsZero() {
-			stableSince = time.Now()
-		}
-		quiet := !stableSince.IsZero() && time.Since(stableSince) >= 100*time.Millisecond
-		if capture.transitionReady(signature, quiet, completedBefore) {
+		if capture.transitionReady(signature, quietPeriod, completedBefore) {
 			return nil
 		}
 		select {
@@ -231,16 +239,27 @@ func newJSONCapture(ctx context.Context, pattern *regexp.Regexp) *jsonCapture {
 	chromedp.ListenTarget(ctx, func(event any) {
 		switch event := event.(type) {
 		case *network.EventResponseReceived:
+			c.activity()
 			if pattern.MatchString(event.Response.URL) {
 				c.received(event.RequestID.String())
 			}
 		case *network.EventLoadingFinished:
+			c.activity()
 			c.finished(event.RequestID.String(), func() ([]byte, error) { return network.GetResponseBody(event.RequestID).Do(ctx) })
 		case *network.EventLoadingFailed:
+			c.activity()
 			c.failed(event.RequestID.String(), errors.New(event.ErrorText))
 		}
 	})
 	return c
+}
+
+func (c *jsonCapture) activity() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.transition != nil {
+		c.transition.networkActivityAt(time.Now())
+	}
 }
 func (c *jsonCapture) received(id string) {
 	c.mu.Lock()
@@ -308,13 +327,13 @@ func (c *jsonCapture) beginTransition(before string) {
 	c.transition.begin(before)
 }
 
-func (c *jsonCapture) transitionReady(after string, quiet bool, completedBefore uint64) bool {
+func (c *jsonCapture) transitionReady(after string, quietPeriod time.Duration, completedBefore uint64) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.transition == nil {
 		return false
 	}
-	return c.transition.ready(after, quiet) && (c.completed > completedBefore || len(c.transition.responses) == 0)
+	return c.transition.readyAt(after, time.Now(), quietPeriod) && (c.completed > completedBefore || len(c.transition.responses) == 0)
 }
 
 func (c *jsonCapture) transitionError() error {

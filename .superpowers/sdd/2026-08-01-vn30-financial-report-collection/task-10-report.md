@@ -61,3 +61,18 @@ go test -race ./internal/adapters/... ./internal/collect -v  PASS
 CGO_ENABLED=0 go test -mod=readonly ./...                 PASS
 git diff --check                                           PASS
 ```
+
+## Final Fixes
+
+- Review-fix base commit: `2649375`.
+- Browser form dates now use the same normalized UTC calendar dates as validation and filtering.
+- Pagination fallback quietness is configurable, starts after the observed page transition, resets on every CDP response/loading event, and requires page change plus settled matching captures before returning.
+- Added delayed-response state-machine coverage proving late matching activity prevents premature zero-response settlement.
+
+## Final Verification
+
+```text
+go test -race ./internal/adapters/... ./internal/collect -v  PASS
+CGO_ENABLED=0 go test -mod=readonly ./...                 PASS
+git diff --check                                           PASS
+```

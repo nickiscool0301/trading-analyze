@@ -173,6 +173,15 @@ func TestDateWindowValidationUsesSameUTCCalendarDates(t *testing.T) {
 	}
 }
 
+func TestSearchDateValuesUseNormalizedUTCCalendarDates(t *testing.T) {
+	from := time.Date(2025, 12, 31, 23, 30, 0, 0, time.FixedZone("west", -7*60*60))
+	to := time.Date(2026, 1, 1, 8, 15, 0, 0, time.FixedZone("east", 7*60*60))
+	gotFrom, gotTo := searchDateValues(adapters.DateWindow{From: from, To: to})
+	if gotFrom != "01/01/2026" || gotTo != "01/01/2026" {
+		t.Fatalf("submitted dates = %q, %q", gotFrom, gotTo)
+	}
+}
+
 func TestSourceDriftPreservesHTMLFingerprintError(t *testing.T) {
 	browser := &browserStub{jsonBodies: [][]byte{[]byte(`{"items":[]}`)}, htmlErr: errors.New("renderer closed")}
 	_, err := NewDisclosureAdapter(browser, fetcherStub{}).Discover(context.Background(), disclosureSource(), domain.Issuer{Ticker: "HPG"}, fullWindow())
