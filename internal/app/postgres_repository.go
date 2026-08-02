@@ -49,7 +49,7 @@ func (r postgresOperationsRepository) SourceFreshness(ctx context.Context, now t
 	items, err := r.repo.SourceFreshness(ctx, now)
 	result := make([]SourceFreshness, len(items))
 	for i, item := range items {
-		result[i] = SourceFreshness{ID: item.ID, Name: item.Name, Kind: item.Kind, Cadence: item.Cadence, LastSuccessfulFinishedAt: item.LastSuccessfulFinishedAt, LastAttemptedStartedAt: item.LastAttemptedStartedAt, LastAttemptedStatus: item.LastAttemptedStatus, Due: item.Due, Stale: item.Stale}
+		result[i] = SourceFreshness{ID: item.ID, Name: item.Name, Kind: item.Kind, Cadence: item.Cadence, Enabled: item.Enabled, LastSuccessfulFinishedAt: item.LastSuccessfulFinishedAt, LastAttemptedStartedAt: item.LastAttemptedStartedAt, LastAttemptedStatus: item.LastAttemptedStatus, Due: item.Due, Stale: item.Stale}
 	}
 	return result, err
 }

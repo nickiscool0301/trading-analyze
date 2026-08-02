@@ -112,21 +112,29 @@ func (s *Store) ListVerified(ctx context.Context, limit int) ([]VerifiedObject, 
 	objects := s.listObjects(listCtx, s.verifiedBucket, minio.ListObjectsOptions{Prefix: "sha256/", Recursive: true})
 	result := make([]VerifiedObject, 0, limit)
 	var listErr error
+	hitLimit := false
 	for item := range objects {
 		if item.Err != nil {
-			listErr = item.Err
-			cancel()
+			if !(hitLimit && errors.Is(item.Err, context.Canceled) && ctx.Err() == nil) {
+				if listErr == nil {
+					listErr = item.Err
+				}
+			}
 			continue
 		}
-		if len(result) < limit {
+		if !hitLimit {
 			result = append(result, VerifiedObject{Key: item.Key, Size: item.Size})
-		}
-		if len(result) == limit {
-			cancel()
+			if len(result) == limit {
+				hitLimit = true
+				cancel()
+			}
 		}
 	}
 	if listErr != nil {
 		return nil, listErr
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }

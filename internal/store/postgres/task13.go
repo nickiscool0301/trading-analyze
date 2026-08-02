@@ -32,6 +32,7 @@ type SourceFreshness struct {
 	Name                     string
 	Kind                     domain.SourceKind
 	Cadence                  string
+	Enabled                  bool
 	LastSuccessfulFinishedAt *time.Time
 	LastAttemptedStartedAt   *time.Time
 	LastAttemptedStatus      domain.RunStatus
@@ -40,7 +41,7 @@ type SourceFreshness struct {
 }
 
 func (r *Repository) SourceFreshness(ctx context.Context, now time.Time) ([]SourceFreshness, error) {
-	rows, err := r.pool.Query(ctx, `SELECT s.id, s.name, s.owner_kind, s.cadence, success.finished_at, attempt.started_at, COALESCE(attempt.status, ''), (success.finished_at IS NULL OR success.finished_at < $1 - CASE WHEN s.owner_kind='issuer_ir' THEN interval '7 days' ELSE interval '1 day' END), (success.finished_at IS NULL OR success.finished_at < $1 - CASE WHEN s.owner_kind='issuer_ir' THEN interval '7 days' ELSE interval '1 day' END) FROM sources s LEFT JOIN LATERAL (SELECT finished_at FROM collection_runs WHERE source_id=s.id AND status='succeeded' ORDER BY finished_at DESC LIMIT 1) success ON true LEFT JOIN LATERAL (SELECT started_at, status FROM collection_runs WHERE source_id=s.id ORDER BY started_at DESC LIMIT 1) attempt ON true WHERE s.enabled ORDER BY s.id`, now.UTC())
+	rows, err := r.pool.Query(ctx, `SELECT s.id, s.name, s.owner_kind, s.cadence, s.enabled, success.finished_at, attempt.started_at, COALESCE(attempt.status, '') FROM sources s LEFT JOIN LATERAL (SELECT finished_at FROM collection_runs WHERE source_id=s.id AND status='succeeded' ORDER BY finished_at DESC LIMIT 1) success ON true LEFT JOIN LATERAL (SELECT started_at, status FROM collection_runs WHERE source_id=s.id ORDER BY started_at DESC LIMIT 1) attempt ON true ORDER BY s.id`, now.UTC())
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +49,11 @@ func (r *Repository) SourceFreshness(ctx context.Context, now time.Time) ([]Sour
 	var result []SourceFreshness
 	for rows.Next() {
 		var item SourceFreshness
-		if err := rows.Scan(&item.ID, &item.Name, &item.Kind, &item.Cadence, &item.LastSuccessfulFinishedAt, &item.LastAttemptedStartedAt, &item.LastAttemptedStatus, &item.Due, &item.Stale); err != nil {
+		if err := rows.Scan(&item.ID, &item.Name, &item.Kind, &item.Cadence, &item.Enabled, &item.LastSuccessfulFinishedAt, &item.LastAttemptedStartedAt, &item.LastAttemptedStatus); err != nil {
+			return nil, err
+		}
+		item.Due, item.Stale, err = domain.SourceFreshness(item.Enabled, item.Cadence, now.UTC(), item.LastSuccessfulFinishedAt, item.LastAttemptedStartedAt, item.LastAttemptedStatus)
+		if err != nil {
 			return nil, err
 		}
 		result = append(result, item)
