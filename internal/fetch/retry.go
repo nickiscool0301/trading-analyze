@@ -9,6 +9,7 @@ import (
 )
 
 const maxBackoff = 30 * time.Second
+const maxDuration = time.Duration(1<<63 - 1)
 
 func exponentialBackoff(base time.Duration, attempt int) time.Duration {
 	if base <= 0 || attempt <= 0 {
@@ -45,8 +46,11 @@ func classifyStatus(code int) ErrorClass {
 
 func parseRetryAfter(value string, now time.Time) (time.Duration, bool) {
 	value = strings.TrimSpace(value)
-	if seconds, err := strconv.Atoi(value); err == nil && seconds >= 0 {
-		return time.Duration(seconds) * time.Second, true
+	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil && seconds >= 0 {
+		return retryAfterSeconds(uint64(seconds))
+	}
+	if value != "" && strings.Trim(value, "0123456789") == "" {
+		return maxDuration, true
 	}
 	date, err := http.ParseTime(value)
 	if err != nil {
@@ -55,7 +59,29 @@ func parseRetryAfter(value string, now time.Time) (time.Duration, bool) {
 	if date.Before(now) {
 		return 0, true
 	}
-	return date.Sub(now), true
+	seconds := date.Unix() - now.Unix()
+	if seconds < 0 || seconds > int64(maxDuration/time.Second) {
+		return maxDuration, true
+	}
+	delay := time.Duration(seconds) * time.Second
+	nanos := date.Nanosecond() - now.Nanosecond()
+	if nanos < 0 {
+		if delay > 0 {
+			delay -= time.Second
+		}
+		nanos += int(time.Second)
+	}
+	if delay > maxDuration-time.Duration(nanos) {
+		return maxDuration, true
+	}
+	return delay + time.Duration(nanos), true
+}
+
+func retryAfterSeconds(seconds uint64) (time.Duration, bool) {
+	if seconds > uint64(maxDuration/time.Second) {
+		return maxDuration, true
+	}
+	return time.Duration(seconds) * time.Second, true
 }
 
 func isTransientNetworkError(err error) bool {

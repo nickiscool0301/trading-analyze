@@ -43,6 +43,21 @@ func TestParseRetryAfterAcceptsSecondsAndHTTPDate(t *testing.T) {
 	}
 }
 
+func TestParseRetryAfterSaturatesHugeNumericValue(t *testing.T) {
+	got, ok := parseRetryAfter("999999999999999999999999999999", time.Now())
+	if !ok || got != maxDuration {
+		t.Fatalf("huge numeric Retry-After = %v, %v; want %v, true", got, ok, maxDuration)
+	}
+}
+
+func TestParseRetryAfterSaturatesFarFutureDate(t *testing.T) {
+	now := time.Date(2026, 8, 2, 12, 0, 0, 0, time.UTC)
+	got, ok := parseRetryAfter("Fri, 31 Dec 9999 23:59:59 GMT", now)
+	if !ok || got != maxDuration {
+		t.Fatalf("far-future Retry-After = %v, %v; want %v, true", got, ok, maxDuration)
+	}
+}
+
 func TestTransientErrorIsTyped(t *testing.T) {
 	err := newClassifiedError(ErrorTransient, errors.New("temporary"))
 	if !errors.Is(err, ErrTransient) {
