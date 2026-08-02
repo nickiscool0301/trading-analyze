@@ -2,6 +2,7 @@ package composition
 
 import (
 	"context"
+	"errors"
 	"io"
 	"regexp"
 	"strings"
@@ -9,18 +10,43 @@ import (
 
 	"trading-analyze/internal/adapters"
 	"trading-analyze/internal/adapters/hose"
+	"trading-analyze/internal/adapters/ir"
 	"trading-analyze/internal/domain"
 	"trading-analyze/internal/fetch"
 )
 
 func TestNewRegistryResolvesHOSEDisclosureAdapter(t *testing.T) {
-	registry := NewRegistry(browserStub{}, fetcherStub{})
-	adapter, err := registry.For(domain.AdapterHOSEDisclosures)
-	if err != nil || adapter == nil {
-		t.Fatalf("adapter=%T err=%v", adapter, err)
+	registry := NewRegistryWithDependencies(Dependencies{DisclosureBrowser: browserStub{}, Fetcher: fetcherStub{}, Renderer: rendererStub{}})
+	tests := []struct {
+		kind domain.AdapterKind
+		want any
+	}{
+		{domain.AdapterHOSEDisclosures, (*hose.DisclosureAdapter)(nil)},
+		{domain.AdapterHTML, (*ir.HTMLAdapter)(nil)},
+		{domain.AdapterBrowser, (*ir.BrowserAdapter)(nil)},
 	}
-	if _, ok := adapter.(*hose.DisclosureAdapter); !ok {
-		t.Fatalf("adapter=%T", adapter)
+	for _, tt := range tests {
+		adapter, err := registry.For(tt.kind)
+		if err != nil || adapter == nil {
+			t.Fatalf("kind=%s adapter=%T err=%v", tt.kind, adapter, err)
+		}
+		switch tt.kind {
+		case domain.AdapterHOSEDisclosures:
+			if _, ok := adapter.(*hose.DisclosureAdapter); !ok {
+				t.Fatalf("adapter=%T", adapter)
+			}
+		case domain.AdapterHTML:
+			if _, ok := adapter.(*ir.HTMLAdapter); !ok {
+				t.Fatalf("adapter=%T", adapter)
+			}
+		case domain.AdapterBrowser:
+			if _, ok := adapter.(*ir.BrowserAdapter); !ok {
+				t.Fatalf("adapter=%T", adapter)
+			}
+		}
+	}
+	if _, err := registry.For(domain.AdapterKind("unknown")); !errors.Is(err, adapters.ErrUnknownAdapter) {
+		t.Fatalf("unknown adapter error = %v", err)
 	}
 }
 
@@ -34,4 +60,11 @@ type fetcherStub struct{}
 
 func (fetcherStub) Get(context.Context, string) (fetch.Response, error) {
 	return fetch.Response{Body: io.NopCloser(strings.NewReader(""))}, nil
+}
+
+type rendererStub struct{}
+
+func (rendererStub) HTML(context.Context, string) (string, error) { return "", nil }
+func (rendererStub) CaptureJSON(context.Context, string, *regexp.Regexp) ([][]byte, error) {
+	return nil, nil
 }

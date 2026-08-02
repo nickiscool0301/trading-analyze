@@ -4,11 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"sort"
 	"strings"
 
+	"golang.org/x/net/idna"
+	"golang.org/x/net/publicsuffix"
 	"gopkg.in/yaml.v3"
 	"trading-analyze/internal/domain"
 )
@@ -111,8 +114,10 @@ func normalizeSource(raw sourceInput) (domain.Source, error) {
 	if err != nil || seed.Scheme != "https" || seed.Hostname() == "" || seed.User != nil {
 		return domain.Source{}, fmt.Errorf("%w: %q", ErrInvalidSourceURL, raw.SeedURL)
 	}
-	seedHost := normalizeHost(seed.Hostname())
-	seedDomain := registrableDomain(seedHost)
+	seedHost, err := normalizeHost(seed.Hostname())
+	if err != nil {
+		return domain.Source{}, fmt.Errorf("%w: %q", ErrInvalidSourceURL, raw.SeedURL)
+	}
 	if isAggregatorDomain(seedHost) {
 		return domain.Source{}, fmt.Errorf("%w: seed host %s", ErrDisallowedSource, seedHost)
 	}
@@ -122,8 +127,8 @@ func normalizeSource(raw sourceInput) (domain.Source, error) {
 	allowed := make([]string, 0, len(raw.AllowedArtifactHosts))
 	seenHosts := map[string]struct{}{}
 	for _, value := range raw.AllowedArtifactHosts {
-		host := normalizeHost(value)
-		if host == "" || strings.ContainsAny(host, "/:@") || registrableDomain(host) != seedDomain || isAggregatorDomain(host) {
+		host, err := normalizeHost(value)
+		if err != nil || !sameFirstPartyHost(seedHost, host) || isAggregatorDomain(host) {
 			return domain.Source{}, fmt.Errorf("%w: artifact host %q", ErrDisallowedSource, value)
 		}
 		if _, exists := seenHosts[host]; !exists {
@@ -147,22 +152,27 @@ func normalizeSource(raw sourceInput) (domain.Source, error) {
 	return domain.Source{ID: id, Ticker: strings.ToUpper(strings.TrimSpace(raw.Ticker)), OwnerKind: owner, Name: name, SeedURL: strings.TrimSpace(raw.SeedURL), AdapterKind: adapter, Cadence: cadence, AllowedArtifactHosts: allowed, Enabled: true}, nil
 }
 
-func normalizeHost(host string) string {
-	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-}
-
-func registrableDomain(host string) string {
-	parts := strings.Split(normalizeHost(host), ".")
-	if len(parts) < 2 {
-		return normalizeHost(host)
+func normalizeHost(host string) (string, error) {
+	host = strings.TrimSpace(host)
+	host = strings.TrimRight(host, ".")
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
 	}
-	lastTwo := strings.Join(parts[len(parts)-2:], ".")
-	if lastTwo == "com.vn" || lastTwo == "net.vn" || lastTwo == "org.vn" || lastTwo == "gov.vn" {
-		if len(parts) >= 3 {
-			return strings.Join(parts[len(parts)-3:], ".")
-		}
+	if host == "" {
+		return "", errors.New("empty host")
 	}
-	return lastTwo
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.String(), nil
+	}
+	ascii, err := idna.Lookup.ToASCII(host)
+	if err != nil || ascii == "" || strings.Contains(ascii, "..") {
+		return "", fmt.Errorf("invalid DNS host %q", host)
+	}
+	ascii = strings.ToLower(strings.TrimRight(ascii, "."))
+	if _, err := publicsuffix.EffectiveTLDPlusOne(ascii); err != nil {
+		return "", fmt.Errorf("host has no registrable domain: %q", host)
+	}
+	return ascii, nil
 }
 
 var aggregatorDomains = map[string]struct{}{
@@ -170,7 +180,26 @@ var aggregatorDomains = map[string]struct{}{
 }
 
 func isAggregatorDomain(host string) bool {
-	host = normalizeHost(host)
-	_, exists := aggregatorDomains[registrableDomain(host)]
+	registrable, err := publicsuffix.EffectiveTLDPlusOne(host)
+	if err != nil {
+		return false
+	}
+	_, exists := aggregatorDomains[registrable]
 	return exists
+}
+
+func sameFirstPartyHost(seedHost, artifactHost string) bool {
+	seedHost, seedErr := normalizeHost(seedHost)
+	artifactHost, artifactErr := normalizeHost(artifactHost)
+	if seedErr != nil || artifactErr != nil {
+		return false
+	}
+	seedIP := net.ParseIP(seedHost)
+	artifactIP := net.ParseIP(artifactHost)
+	if seedIP != nil || artifactIP != nil {
+		return seedIP != nil && artifactIP != nil && seedIP.String() == artifactIP.String()
+	}
+	seedDomain, seedErr := publicsuffix.EffectiveTLDPlusOne(seedHost)
+	artifactDomain, artifactErr := publicsuffix.EffectiveTLDPlusOne(artifactHost)
+	return seedErr == nil && artifactErr == nil && seedDomain == artifactDomain
 }

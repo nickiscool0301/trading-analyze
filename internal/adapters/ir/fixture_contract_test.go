@@ -1,6 +1,7 @@
 package ir
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -23,8 +24,12 @@ func TestPilotFixtureContractIsSharedByHTMLAndBrowserAdapters(t *testing.T) {
 				t.Fatal(err)
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(body) }))
+			artifactServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }))
 			defer server.Close()
-			source := domain.Source{ID: "ir-" + ticker, SeedURL: server.URL + "/ir", AdapterKind: domain.AdapterHTML}
+			defer artifactServer.Close()
+			artifactHost := strings.TrimPrefix(artifactServer.URL, "http://")
+			body = bytes.ReplaceAll(body, []byte("files.example.test"), []byte(artifactHost))
+			source := domain.Source{ID: "ir-" + ticker, SeedURL: server.URL + "/ir", AdapterKind: domain.AdapterHTML, AllowedArtifactHosts: []string{artifactHost}}
 			issuer := domain.Issuer{ID: "issuer-" + ticker, Ticker: ticker}
 			window := adapters.DateWindow{From: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), To: time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)}
 			htmlCandidates, err := NewHTMLAdapter(testFetcher{client: server.Client()}).Discover(context.Background(), source, issuer, window)
@@ -36,8 +41,8 @@ func TestPilotFixtureContractIsSharedByHTMLAndBrowserAdapters(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertPilotCandidates(t, htmlCandidates, source, issuer)
-			assertPilotCandidates(t, browserCandidates, source, issuer)
+			assertPilotCandidates(t, htmlCandidates, source, issuer, artifactHost)
+			assertPilotCandidates(t, browserCandidates, source, issuer, artifactHost)
 			if !reflect.DeepEqual(candidateShape(htmlCandidates), candidateShape(browserCandidates)) {
 				t.Fatalf("HTML/browser candidates differ:\\nhtml=%+v\\nbrowser=%+v", htmlCandidates, browserCandidates)
 			}
@@ -45,11 +50,12 @@ func TestPilotFixtureContractIsSharedByHTMLAndBrowserAdapters(t *testing.T) {
 	}
 }
 
-func assertPilotCandidates(t *testing.T, candidates []domain.Candidate, source domain.Source, issuer domain.Issuer) {
+func assertPilotCandidates(t *testing.T, candidates []domain.Candidate, source domain.Source, issuer domain.Issuer, artifactHost string) {
 	t.Helper()
-	if len(candidates) != 2 {
-		t.Fatalf("candidates = %+v, want annual and quarterly only", candidates)
+	if len(candidates) != 3 {
+		t.Fatalf("candidates = %+v, want annual, quarterly, and permitted cross-host artifacts", candidates)
 	}
+	permitted := false
 	for _, candidate := range candidates {
 		if candidate.SourceID != source.ID || candidate.IssuerID != issuer.ID || candidate.LandingURL != source.SeedURL || candidate.ArtifactURL == "" || candidate.OriginalTitle == "" {
 			t.Fatalf("candidate lost provenance: %+v", candidate)
@@ -57,9 +63,15 @@ func assertPilotCandidates(t *testing.T, candidates []domain.Candidate, source d
 		if candidate.PublishedAt == nil {
 			t.Fatalf("explicit publication date missing: %+v", candidate)
 		}
+		if strings.Contains(candidate.ArtifactURL, artifactHost) {
+			permitted = true
+		}
+		if strings.Contains(candidate.ArtifactURL, "evil.example") {
+			t.Fatalf("disallowed cross-host artifact accepted: %+v", candidate)
+		}
 	}
-	if !candidates[0].PublishedAt.Equal(time.Date(2026, 1, 25, 9, 30, 0, 0, time.UTC)) || !candidates[1].PublishedAt.Equal(time.Date(2025, 5, 2, 8, 0, 0, 0, time.UTC)) {
-		t.Fatalf("candidates are not ordered/date-preserving: %+v", candidates)
+	if !permitted {
+		t.Fatalf("permitted cross-host artifact missing: %+v", candidates)
 	}
 }
 

@@ -13,14 +13,16 @@ func TestLoadPilotSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var tickers []string
-	for _, source := range sources {
-		if source.OwnerKind == domain.SourceIssuerIR {
-			tickers = append(tickers, source.Ticker)
-		}
+	want := []domain.Source{
+		{ID: "hose-disclosures", OwnerKind: domain.SourceExchange, Name: "HOSE issuer disclosures", SeedURL: "https://www.hsx.vn/vi/quy-dinh-hose/cong-bo-thong-tin", AdapterKind: domain.AdapterHOSEDisclosures, Cadence: "daily", AllowedArtifactHosts: []string{"staticfile.hsx.vn"}, Enabled: true},
+		{ID: "ir-acb", Ticker: "ACB", OwnerKind: domain.SourceIssuerIR, Name: "ACB Investor Relations", SeedURL: "https://acb.com.vn/nha-dau-tu", AdapterKind: domain.AdapterBrowser, Cadence: "weekly", AllowedArtifactHosts: []string{"acb.com.vn"}, Enabled: true},
+		{ID: "ir-bsr", Ticker: "BSR", OwnerKind: domain.SourceIssuerIR, Name: "BSR Financial Statements", SeedURL: "https://bsr.com.vn/bao-cao-tai-chinh", AdapterKind: domain.AdapterHTML, Cadence: "weekly", AllowedArtifactHosts: []string{"bsr.com.vn"}, Enabled: true},
+		{ID: "ir-fpt", Ticker: "FPT", OwnerKind: domain.SourceIssuerIR, Name: "FPT Financial Reports", SeedURL: "https://fpt.com/en/ir/report?tab=3", AdapterKind: domain.AdapterBrowser, Cadence: "weekly", AllowedArtifactHosts: []string{"fpt.com"}, Enabled: true},
+		{ID: "ir-hpg", Ticker: "HPG", OwnerKind: domain.SourceIssuerIR, Name: "Hoa Phat Financial Statements", SeedURL: "https://www.hoaphat.com.vn/quan-he-co-dong/bao-cao-tai-chinh", AdapterKind: domain.AdapterHTML, Cadence: "weekly", AllowedArtifactHosts: []string{"hoaphat.com.vn", "www.hoaphat.com.vn"}, Enabled: true},
+		{ID: "ir-vic", Ticker: "VIC", OwnerKind: domain.SourceIssuerIR, Name: "Vingroup Financial Statements", SeedURL: "https://vingroup.net/en/investor-relations/financial-statement", AdapterKind: domain.AdapterBrowser, Cadence: "weekly", AllowedArtifactHosts: []string{"vingroup.net", "www.vingroup.net"}, Enabled: true},
 	}
-	if want := []string{"ACB", "BSR", "FPT", "HPG", "VIC"}; !reflect.DeepEqual(tickers, want) {
-		t.Fatalf("tickers = %v, want %v", tickers, want)
+	if !reflect.DeepEqual(sources, want) {
+		t.Fatalf("sources = %#v, want %#v", sources, want)
 	}
 }
 
@@ -70,5 +72,55 @@ func TestLoadSourcesEnforcesRegistrableDomainBoundary(t *testing.T) {
 	_, err := decodeSources([]byte("sources:\n- id: x\n  ticker: HPG\n  owner_kind: issuer_ir\n  name: X\n  seed_url: https://hpg.com.vn/ir\n  adapter_kind: html\n  cadence: weekly\n  allowed_artifact_hosts: [hpg.com.vn, evil.com.vn]\n"))
 	if !errors.Is(err, ErrDisallowedSource) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestNormalizeHostCanonicalizesAndRejectsInvalidHostForms(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+		err  bool
+	}{
+		{name: "ipv4", in: "192.0.2.1.", want: "192.0.2.1"},
+		{name: "ipv6", in: "2001:db8::1", want: "2001:db8::1"},
+		{name: "unicode", in: "bücher.example.", want: "xn--bcher-kva.example"},
+		{name: "public suffix", in: "com.vn", err: true},
+		{name: "invalid", in: "bad host", err: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := normalizeHost(tt.in)
+			if (err != nil) != tt.err || got != tt.want {
+				t.Fatalf("normalizeHost(%q) = %q, %v; want %q, err=%v", tt.in, got, err, tt.want, tt.err)
+			}
+		})
+	}
+}
+
+func TestFirstPartyHostUsesUnicodePunycodeAndSuffixBoundaries(t *testing.T) {
+	valid := []string{"xn--bcher-kva.example", "bücher.example"}
+	for _, host := range valid {
+		if !sameFirstPartyHost("bücher.example", host) {
+			t.Fatalf("host %q was not treated as first-party equivalent", host)
+		}
+	}
+	for _, host := range []string{"evil.com.vn", "example.com.vn.evil", "cafef.vn.example"} {
+		if sameFirstPartyHost("issuer.com.vn", host) {
+			t.Fatalf("host %q crossed first-party boundary", host)
+		}
+	}
+	for _, tt := range []struct {
+		seed, artifact string
+		want           bool
+	}{
+		{"192.0.2.1.", "192.0.2.1", true},
+		{"192.0.2.1", "192.0.2.2", false},
+		{"[2001:db8::1]", "2001:db8::1", true},
+		{"2001:db8::1", "2001:db8::2", false},
+	} {
+		if got := sameFirstPartyHost(tt.seed, tt.artifact); got != tt.want {
+			t.Errorf("sameFirstPartyHost(%q, %q) = %v, want %v", tt.seed, tt.artifact, got, tt.want)
+		}
 	}
 }
