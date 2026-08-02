@@ -18,10 +18,14 @@ func NewPostgres(t *testing.T) (db *pgxpool.Pool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if _, err := exec.LookPath("docker"); err != nil {
-		t.Skipf("PostgreSQL Testcontainers prerequisite unavailable: docker executable not found: %v", err)
+		t.Fatalf("Docker CLI prerequisite failed: %v", err)
 	}
 	if output, err := exec.CommandContext(ctx, "docker", "info", "--format", "{{.ServerVersion}}").CombinedOutput(); err != nil {
-		t.Skipf("PostgreSQL Testcontainers prerequisite unavailable: docker daemon check failed: %s", strings.TrimSpace(string(output)))
+		checkErr := fmt.Errorf("docker info failed: %w: %s", err, strings.TrimSpace(string(output)))
+		if isDockerUnavailable(checkErr) {
+			t.Skipf("PostgreSQL Testcontainers prerequisite unavailable: %v", checkErr)
+		}
+		t.Fatal(checkErr)
 	}
 	container, err := postgres.Run(ctx, "postgres:17-alpine",
 		postgres.WithDatabase("collector"),
@@ -57,6 +61,7 @@ func NewPostgres(t *testing.T) (db *pgxpool.Pool) {
 func isDockerUnavailable(err error) bool {
 	message := strings.ToLower(err.Error())
 	for _, phrase := range []string{
+		"failed to connect to the docker api",
 		"cannot connect to the docker daemon",
 		"docker daemon is not running",
 		"rootless docker not found",
