@@ -1,0 +1,62 @@
+# Collector Operations
+
+This runbook describes the development snapshot workflow. The development snapshot is noncanonical and must not be used for production collection.
+
+## Bootstrap
+
+```bash
+cp .env.example .env
+docker compose up -d postgres minio clamav
+go run ./cmd/collector universe sync --file configs/universe/vn30-development.yaml --allow-noncanonical
+go run ./cmd/collector status
+```
+
+The `universe sync` command requires `--file`; `--allow-noncanonical` is required for the checked-in development snapshot. `status --json` emits source freshness, counts, coverage gaps, and Review Cases:
+
+```bash
+go run ./cmd/collector status --json
+```
+
+## Collection
+
+Use the explicit issuer command for a development backfill:
+
+```bash
+go run ./cmd/collector collect issuer --ticker HPG --from 2021-01-01 --allow-noncanonical
+go run ./cmd/collector collect backfill --years 5 --allow-noncanonical
+go run ./cmd/collector collect incremental --allow-noncanonical
+```
+
+The scheduled jobs are daily HOSE, weekly issuer IR, and weekly reconciliation. Start the scheduler with `go run ./cmd/collector schedule`; stop it with `Ctrl-C` or the process supervisor's stop operation. Do not run overlapping schedulers against the same environment.
+
+## Recovery
+
+Reconcile after an interrupted upload or metadata transaction. Reconciliation records missing-object and unadopted-object evidence as Review Cases; it never deletes immutable verified objects.
+
+```bash
+go run ./cmd/collector reconcile
+go run ./cmd/collector review list --status open
+go run ./cmd/collector retry --run-id <failed-or-partial-run-id>
+```
+
+Inspect a Review Case as JSON and resolve it with a JSON object. Resolution is auditable and a resolved case cannot be resolved again:
+
+```bash
+go run ./cmd/collector review list --json --status open
+go run ./cmd/collector review resolve --id <review-case-id> --resolution ./resolution.json
+```
+
+Retry only failed or partial runs. A clean successful run is deliberately not retryable.
+
+## Backups
+
+Back up PostgreSQL with `pg_dump` to an operator-controlled backup path, and back up both MinIO buckets with `mc mirror` or an equivalent object-store backup tool. Record the dump/object backup timestamps and SHA-256 values together. Restore PostgreSQL first, restore MinIO objects second, then run `collector reconcile` before resuming collection. Never overwrite or delete immutable verified objects as part of a restore.
+
+## Production Checklist
+
+1. Replace `configs/universe/vn30-development.yaml` with a dated canonical HOSE evidence file containing exactly 30 unique Issuers.
+2. Omit `--allow-noncanonical` from every production command.
+3. Recheck each Source's robots policy, site terms, TLS behavior, and artifact host allowlist.
+4. Record blocked Sources as Source-level Review Cases; do not add stealth, CAPTCHA bypass, or access-control workarounds.
+5. Obtain an explicit legal/licensing decision before commercial or high-volume use of HOSE/HNX data products.
+6. Verify PostgreSQL, MinIO, ClamAV, and Chromium health before enabling the scheduler.

@@ -63,7 +63,7 @@ func normalize(title string) string {
 
 func detectLanguage(title string) domain.Language {
 	vietnamese := containsAny(title, "bao cao", "bctc", "hop nhat", "rieng", "quy", "ban nien", "nam tai chinh", "kiem toan", "soat xet", "dinh chinh", "bo sung", "thay the")
-	english := containsAny(title, "financial statements", "financial report", "consolidated", "separate", "annual", "quarter", "half year", "audited", "reviewed", "correction", "supplement", "replacement")
+	english := containsAny(title, "english", "financial statements", "financial report", "consolidated", "separate", "annual", "quarter", "half year", "audited", "reviewed", "correction", "supplement", "replacement")
 	switch {
 	case vietnamese && english:
 		return domain.LanguageBilingual

@@ -16,6 +16,9 @@ type Config struct {
 	PerHostRPS         int
 	PerHostConcurrency int
 	MaxDocumentBytes   int64
+	SourcesPath        string
+	VerifiedBucket     string
+	QuarantineBucket   string
 }
 
 func Load() (Config, error) {
@@ -29,6 +32,18 @@ func Load() (Config, error) {
 		PerHostRPS:         1,
 		PerHostConcurrency: 1,
 		MaxDocumentBytes:   100 << 20,
+		SourcesPath:        os.Getenv("SOURCES_CONFIG"),
+		VerifiedBucket:     os.Getenv("MINIO_VERIFIED_BUCKET"),
+		QuarantineBucket:   os.Getenv("MINIO_QUARANTINE_BUCKET"),
+	}
+	if cfg.SourcesPath == "" {
+		cfg.SourcesPath = "configs/sources.yaml"
+	}
+	if cfg.VerifiedBucket == "" {
+		cfg.VerifiedBucket = "verified"
+	}
+	if cfg.QuarantineBucket == "" {
+		cfg.QuarantineBucket = "quarantine"
 	}
 	required := []struct {
 		name  string

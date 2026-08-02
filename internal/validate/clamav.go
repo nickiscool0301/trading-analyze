@@ -21,6 +21,33 @@ func NewClamAV(address string, timeout time.Duration) ClamAV {
 	return ClamAV{address: address, timeout: timeout}
 }
 
+func (c ClamAV) Ping(ctx context.Context) error {
+	dialer := net.Dialer{Timeout: c.timeout}
+	conn, err := dialer.DialContext(ctx, "tcp", c.address)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	deadline := time.Now().Add(c.timeout)
+	if contextDeadline, ok := ctx.Deadline(); ok && contextDeadline.Before(deadline) {
+		deadline = contextDeadline
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		return scanContextError(ctx, err)
+	}
+	if _, err := io.WriteString(conn, "PING\n"); err != nil {
+		return scanContextError(ctx, err)
+	}
+	response, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		return scanContextError(ctx, err)
+	}
+	if strings.TrimSpace(response) != "PONG" {
+		return fmt.Errorf("clamav: unexpected ping response %q", response)
+	}
+	return nil
+}
+
 func (c ClamAV) Scan(ctx context.Context, r io.Reader) (ScanStatus, error) {
 	dialer := net.Dialer{Timeout: c.timeout}
 	conn, err := dialer.DialContext(ctx, "tcp", c.address)

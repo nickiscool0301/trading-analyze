@@ -744,6 +744,14 @@ func persistCandidateTx(ctx context.Context, tx pgx.Tx, record domain.CandidateR
 
 	revision := record.Revision
 	revision.FinancialReportID = report.ID
+	if revision.RevisionKind == domain.RevisionCorrection && revision.SupersedesRevisionID == "" {
+		if err := tx.QueryRow(ctx, `SELECT id::text FROM report_revisions WHERE financial_report_id=$1 AND revision_kind=$2 ORDER BY published_at DESC NULLS LAST, id DESC LIMIT 1`, report.ID, domain.RevisionOriginal).Scan(&revision.SupersedesRevisionID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return domain.CandidatePersistResult{}, domain.ErrMissingSupersededRevision
+			}
+			return domain.CandidatePersistResult{}, fmt.Errorf("find original revision: %w", err)
+		}
+	}
 	if revision.SupersedesRevisionID != "" {
 		var supersededReportID string
 		err := tx.QueryRow(ctx, `SELECT financial_report_id::text FROM report_revisions WHERE id=$1`, revision.SupersedesRevisionID).Scan(&supersededReportID)

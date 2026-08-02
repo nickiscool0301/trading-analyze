@@ -18,6 +18,12 @@ import (
 )
 
 func New(ctx context.Context, cfg config.Config) (*Store, error) {
+	if cfg.VerifiedBucket == "" {
+		cfg.VerifiedBucket = "verified"
+	}
+	if cfg.QuarantineBucket == "" {
+		cfg.QuarantineBucket = "quarantine"
+	}
 	client, err := minio.New(cfg.MinIOEndpoint, &minio.Options{
 		Creds:  credentials.NewStaticV4(cfg.MinIOAccessKey, cfg.MinIOSecretKey, ""),
 		Secure: cfg.MinIOUseTLS,
@@ -25,7 +31,10 @@ func New(ctx context.Context, cfg config.Config) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewWithClient(ctx, client, "verified", "quarantine")
+	if _, err := client.ListBuckets(ctx); err != nil {
+		return nil, fmt.Errorf("health check MinIO: %w", err)
+	}
+	return NewWithClient(ctx, client, cfg.VerifiedBucket, cfg.QuarantineBucket)
 }
 
 func NewWithClient(ctx context.Context, client *minio.Client, verifiedBucket, quarantineBucket string) (*Store, error) {

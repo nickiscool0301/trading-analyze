@@ -16,7 +16,9 @@ func WithIDs(ctx context.Context, ids IDs) context.Context {
 }
 func FromContext(ctx context.Context) IDs { ids, _ := ctx.Value(idsKey{}).(IDs); return ids }
 func Logger(ctx context.Context, logger *slog.Logger) *slog.Logger {
-	if logger == nil { logger = slog.New(slog.NewTextHandler(io.Discard, nil)) }
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
 	ids := FromContext(ctx)
 	attrs := make([]any, 0, 6)
 	if ids.RunID != "" {

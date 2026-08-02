@@ -3,9 +3,11 @@ services:
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: collector
-      POSTGRES_PASSWORD: collector
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dev-only-change-me}
       POSTGRES_DB: collector
     ports: ["5432:5432"]
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U collector"]
       interval: 5s
@@ -16,8 +18,24 @@ services:
     command: server /data --console-address :9001
     environment:
       MINIO_ROOT_USER: collector
-      MINIO_ROOT_PASSWORD: collector-secret
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-dev-only-change-me}
     ports: ["9000:9000", "9001:9001"]
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
   clamav:
     image: clamav/clamav:1.4
     ports: ["3310:3310"]
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/3310'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  postgres-data:
+  minio-data:

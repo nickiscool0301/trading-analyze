@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chromedp/chromedp"
 	"trading-analyze/internal/adapters/composition"
 	"trading-analyze/internal/adapters/hose"
 	"trading-analyze/internal/adapters/ir"
@@ -114,6 +115,20 @@ type cleanup struct {
 	err  error
 }
 
+type BuildDependencies struct {
+	BrowserHealth func(context.Context) error
+	LoadSources   func(string) ([]domain.Source, error)
+}
+
+func needsBrowser(sources []domain.Source) bool {
+	for _, source := range sources {
+		if source.AdapterKind == domain.AdapterBrowser || source.AdapterKind == domain.AdapterHOSEDisclosures {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *cleanup) Close() error {
 	c.once.Do(func() { c.err = c.fn() })
 	return c.err
@@ -121,6 +136,28 @@ func (c *cleanup) Close() error {
 
 // Build is the sole production composition root. Callers own only the returned cleanup.
 func Build(ctx context.Context, cfg config.Config) (*App, func() error, error) {
+	return BuildWithDependencies(ctx, cfg, BuildDependencies{
+		BrowserHealth: defaultBrowserHealth,
+		LoadSources:   config.LoadSources,
+	})
+}
+
+func BuildWithDependencies(ctx context.Context, cfg config.Config, deps BuildDependencies) (*App, func() error, error) {
+	if cfg.SourcesPath == "" {
+		cfg.SourcesPath = "configs/sources.yaml"
+	}
+	if cfg.VerifiedBucket == "" {
+		cfg.VerifiedBucket = "verified"
+	}
+	if cfg.QuarantineBucket == "" {
+		cfg.QuarantineBucket = "quarantine"
+	}
+	if deps.BrowserHealth == nil {
+		deps.BrowserHealth = defaultBrowserHealth
+	}
+	if deps.LoadSources == nil {
+		deps.LoadSources = config.LoadSources
+	}
 	pool, err := postgres.Open(ctx, cfg)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open PostgreSQL: %w", err)
@@ -135,6 +172,22 @@ func Build(ctx context.Context, cfg config.Config) (*App, func() error, error) {
 		_ = closeAll()
 		return nil, nil, fmt.Errorf("open object store: %w", err)
 	}
+	clamav := validate.NewClamAV(cfg.ClamAVAddress, 30*time.Second)
+	if err := clamav.Ping(ctx); err != nil {
+		_ = closeAll()
+		return nil, nil, fmt.Errorf("health check ClamAV: %w", err)
+	}
+	sources, err := deps.LoadSources(cfg.SourcesPath)
+	if err != nil {
+		_ = closeAll()
+		return nil, nil, fmt.Errorf("load source configuration: %w", err)
+	}
+	if needsBrowser(sources) {
+		if err := deps.BrowserHealth(ctx); err != nil {
+			_ = closeAll()
+			return nil, nil, fmt.Errorf("health check Chromium: %w", err)
+		}
+	}
 	logger := NewLogger(os.Stderr)
 	fetcher := fetch.New(cfg, fetch.WithLogger(logger))
 	validator := validate.New(cfg.MaxDocumentBytes, validate.NewClamAV(cfg.ClamAVAddress, 30*time.Second))
@@ -147,6 +200,12 @@ func Build(ctx context.Context, cfg config.Config) (*App, func() error, error) {
 	if err != nil {
 		_ = closeAll()
 		return nil, nil, fmt.Errorf("compose adapters: %w", err)
+	}
+	for _, source := range sources {
+		if _, err := registry.For(source.AdapterKind); err != nil {
+			_ = closeAll()
+			return nil, nil, fmt.Errorf("register adapter for source %s: %w", source.ID, err)
+		}
 	}
 	repo := postgres.New(pool)
 	collector := collect.New(repo, registry, classify.New(), validator, objects, logger)
@@ -173,6 +232,24 @@ func Build(ctx context.Context, cfg config.Config) (*App, func() error, error) {
 		errs = append(errs, closeAll())
 		return errors.Join(errs...)
 	}}).Close, nil
+}
+
+func defaultBrowserHealth(ctx context.Context) error {
+	allocCtx, cancel := chromedp.NewExecAllocator(ctx, browserHealthFlags()...)
+	defer cancel()
+	browserCtx, cancel := chromedp.NewContext(allocCtx)
+	defer cancel()
+	return chromedp.Run(browserCtx)
+}
+
+func browserHealthFlags() []chromedp.ExecAllocatorOption {
+	return []chromedp.ExecAllocatorOption{
+		chromedp.Flag("incognito", true),
+		chromedp.Flag("disable-extensions", true),
+		chromedp.Flag("disable-sync", true),
+		chromedp.Flag("disable-features", "DownloadBubble,PasswordManagerOnboarding,AutofillServerCommunication"),
+		chromedp.Flag("password-store", "basic"),
+	}
 }
 
 func SchedulerJobs(operations Operations) schedule.Jobs {

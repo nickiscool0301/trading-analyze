@@ -75,6 +75,32 @@ func TestClamAVScanUsesINSTREAMFramingAndMapsClean(t *testing.T) {
 	}
 }
 
+func TestClamAVPingRequiresPONG(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+		request := make([]byte, 5)
+		if _, err := io.ReadFull(conn, request); err == nil && string(request) == "PING\n" {
+			_, _ = io.WriteString(conn, "PONG\n")
+		}
+	}()
+
+	if err := NewClamAV(listener.Addr().String(), time.Second).Ping(context.Background()); err != nil {
+		t.Fatalf("ping: %v", err)
+	}
+	<-done
+}
+
 func TestClamAVScanMapsFoundAndError(t *testing.T) {
 	for _, test := range []struct {
 		name   string
