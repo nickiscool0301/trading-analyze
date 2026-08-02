@@ -26,11 +26,12 @@ func (c ClamAV) Scan(ctx context.Context, r io.Reader) (ScanStatus, error) {
 	if err != nil {
 		return ScanError, err
 	}
-	defer conn.Close()
 	stopClose := make(chan struct{})
+	watcherDone := make(chan struct{})
 	readerCloser, canCloseReader := r.(io.Closer)
 	// A non-closable reader blocked in Read cannot be interrupted through io.Reader alone.
 	go func() {
+		defer close(watcherDone)
 		select {
 		case <-ctx.Done():
 			_ = conn.Close()
@@ -40,7 +41,11 @@ func (c ClamAV) Scan(ctx context.Context, r io.Reader) (ScanStatus, error) {
 		case <-stopClose:
 		}
 	}()
-	defer close(stopClose)
+	defer func() {
+		close(stopClose)
+		<-watcherDone
+		_ = conn.Close()
+	}()
 	deadline := time.Now().Add(c.timeout)
 	if contextDeadline, ok := ctx.Deadline(); ok && contextDeadline.Before(deadline) {
 		deadline = contextDeadline

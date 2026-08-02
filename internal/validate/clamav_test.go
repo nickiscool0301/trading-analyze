@@ -11,6 +11,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -290,5 +291,77 @@ func TestClamAVScanMapsReaderErrorToConcurrentCancellation(t *testing.T) {
 	_, scanErr := NewClamAV(listener.Addr().String(), time.Second).Scan(ctx, cancelingErrorReader{cancel: cancel})
 	if !errors.Is(scanErr, context.Canceled) {
 		t.Fatalf("error = %v, want context.Canceled", scanErr)
+	}
+}
+
+type returnRaceReader struct {
+	reader          *bytes.Reader
+	returned        atomic.Bool
+	closedAfterScan chan struct{}
+	closeOnce       sync.Once
+}
+
+func newReturnRaceReader() *returnRaceReader {
+	return &returnRaceReader{
+		reader:          bytes.NewReader([]byte("payload")),
+		closedAfterScan: make(chan struct{}),
+	}
+}
+
+func (r *returnRaceReader) Read(p []byte) (int, error) { return r.reader.Read(p) }
+
+func (r *returnRaceReader) Close() error {
+	if r.returned.Load() {
+		r.closeOnce.Do(func() { close(r.closedAfterScan) })
+	}
+	return nil
+}
+
+func TestClamAVWatcherDoesNotCloseReaderAfterNormalReturn(t *testing.T) {
+	normalReturns := 0
+	for i := 0; i < 100; i++ {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			conn, acceptErr := listener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			defer conn.Close()
+			reader := bufio.NewReader(conn)
+			_, _ = reader.ReadBytes(0)
+			for {
+				var size uint32
+				if binary.Read(reader, binary.BigEndian, &size) != nil {
+					return
+				}
+				if size == 0 {
+					break
+				}
+				_, _ = io.CopyN(io.Discard, reader, int64(size))
+			}
+			_, _ = io.WriteString(conn, "stream: OK\n")
+			cancel()
+		}()
+		reader := newReturnRaceReader()
+		status, scanErr := NewClamAV(listener.Addr().String(), time.Second).Scan(ctx, reader)
+		reader.returned.Store(true)
+		cancel()
+		listener.Close()
+		if scanErr != nil || status != ScanClean {
+			continue
+		}
+		normalReturns++
+		select {
+		case <-reader.closedAfterScan:
+			t.Fatalf("iteration %d: watcher closed reader after Scan returned", i)
+		case <-time.After(time.Millisecond):
+		}
+	}
+	if normalReturns == 0 {
+		t.Fatal("stress test observed no normal returns")
 	}
 }
