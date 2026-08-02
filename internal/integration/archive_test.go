@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -20,6 +21,7 @@ import (
 	"trading-analyze/internal/validate"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/minio/minio-go/v7"
 )
 
 func TestArchiveEndToEndIsIdempotentAndAuditable(t *testing.T) {
@@ -129,6 +131,37 @@ func TestReconcileDetectsOrphanWithoutDeletingImmutableObject(t *testing.T) {
 	}
 }
 
+func TestReconcileRejectsTamperedVerifiedObjectAndIsIdempotent(t *testing.T) {
+	fixture := StartFirstPartyFixtureServer(t, nil)
+	env := startArchiveEnvironment(t, fixture)
+	expected := []byte("expected bytes")
+	tampered := []byte("tampered bytes")
+	sum := sha256.Sum256(expected)
+	sha := hex.EncodeToString(sum[:])
+	key := object.VerifiedKey(sha)
+	if _, err := env.client.PutObject(context.Background(), env.store.VerifiedBucket(), key, bytes.NewReader(tampered), int64(len(tampered)), minio.PutObjectOptions{ContentType: "application/pdf"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.app.Operations.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	assertCounts(t, env.db, map[string]int{"stored_objects": 0, "review_cases": 1})
+	var expectedSHA, actualSHA string
+	if err := env.db.QueryRow(context.Background(), "SELECT details->>'expected_sha256', details->>'actual_sha256' FROM review_cases WHERE kind=$1", domain.ReviewInvalidDocument).Scan(&expectedSHA, &actualSHA); err != nil {
+		t.Fatal(err)
+	}
+	if expectedSHA != sha || actualSHA == sha || actualSHA == "" {
+		t.Fatalf("mismatch review expected=%s actual=%s", expectedSHA, actualSHA)
+	}
+	if err := env.app.Operations.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	assertCounts(t, env.db, map[string]int{"stored_objects": 0, "review_cases": 1})
+	if ok, err := env.store.Exists(context.Background(), env.store.VerifiedBucket(), key); err != nil || !ok {
+		t.Fatalf("tampered object exists=%v err=%v", ok, err)
+	}
+}
+
 func TestBackfillCursorResumesNextUnfinishedWindow(t *testing.T) {
 	fixture := StartFirstPartyFixtureServer(t, []FixturePublication{{Title: "BCTC hop nhat Quy 1 nam 2025", Path: "/report.pdf", Bytes: []byte("%PDF-1.7 report")}})
 	env := startArchiveEnvironment(t, fixture)
@@ -150,6 +183,7 @@ func TestBackfillCursorResumesNextUnfinishedWindow(t *testing.T) {
 
 type archiveEnvironment struct {
 	db     *pgxpool.Pool
+	client *minio.Client
 	issuer domain.Issuer
 	store  *object.Store
 	app    *app.App
@@ -207,7 +241,7 @@ func startArchiveEnvironmentWithCanonical(t *testing.T, fixture FixtureSource, c
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &archiveEnvironment{db: db, issuer: issuer, store: store, app: application, repo: repo}
+	return &archiveEnvironment{db: db, client: client, issuer: issuer, store: store, app: application, repo: repo}
 }
 
 func assertReviewKind(t *testing.T, db *pgxpool.Pool, kind domain.ReviewKind, want int) {

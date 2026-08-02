@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"trading-analyze/internal/domain"
+	"trading-analyze/internal/store/object"
 )
 
 var (
@@ -309,11 +310,16 @@ func (r *Repository) ReconcileOrphans(ctx context.Context) (OrphanCounts, error)
 	return out, nil
 }
 
-func (r *Repository) ReconcileOrphansWithObjects(ctx context.Context, objects []domain.StoredObject) (OrphanCounts, error) {
+const adoptUnattachedReviewQuery = `INSERT INTO review_cases (kind, status, details)
+SELECT 'invalid_document', 'open', jsonb_build_object('object_key', $1, 'sha256', $2, 'reason', 'verified object adopted without document linkage')
+WHERE NOT EXISTS (SELECT 1 FROM documents WHERE object_sha256=$2)
+  AND NOT EXISTS (SELECT 1 FROM review_cases WHERE kind='invalid_document' AND status='open' AND details->>'object_key'=$1 AND details->>'reason'='verified object adopted without document linkage')`
+
+func (r *Repository) ReconcileOrphansWithObjects(ctx context.Context, objects []object.VerifiedObject) (OrphanCounts, error) {
 	var out OrphanCounts
 	keys := make([]string, len(objects))
 	for i := range objects {
-		keys[i] = objects[i].ObjectKey
+		keys[i] = objects[i].Key
 	}
 	if err := r.pool.QueryRow(ctx, `SELECT count(*) FROM stored_objects WHERE NOT (object_key = ANY($1::text[]))`, keys).Scan(&out.MissingObjects); err != nil {
 		return out, err
@@ -327,25 +333,40 @@ func (r *Repository) ReconcileOrphansWithObjects(ctx context.Context, objects []
 		return out, err
 	}
 	for _, verified := range objects {
-		if verified.SHA256 == "" || verifiedObjectKey(verified.SHA256) != verified.ObjectKey || verified.ByteLength <= 0 {
-			return out, fmt.Errorf("refuse to adopt verified object %q: invalid content-addressed metadata", verified.ObjectKey)
+		if !verified.Valid {
+			details := map[string]any{"object_key": verified.Key, "expected_sha256": verified.SHA256, "expected_size": verified.Size, "actual_sha256": verified.ActualSHA256, "actual_size": verified.ActualSize, "reason": "verified object failed content verification", "error": verified.ValidationErr}
+			detailsJSON, err := jsonValue(details)
+			if err != nil {
+				return out, err
+			}
+			rows, err := tx.Exec(ctx, `INSERT INTO review_cases (kind, status, details) SELECT 'invalid_document', 'open', $1 WHERE NOT EXISTS (SELECT 1 FROM review_cases WHERE kind='invalid_document' AND status='open' AND details->>'object_key'=$2 AND details->>'reason'='verified object failed content verification')`, detailsJSON, verified.Key)
+			if err != nil {
+				return out, err
+			}
+			out.Reviews += int(rows.RowsAffected())
+			continue
 		}
-		if verified.MediaType == "" {
-			verified.MediaType = "application/octet-stream"
+		if verified.SHA256 == "" || verifiedObjectKey(verified.SHA256) != verified.Key || verified.Size <= 0 || verified.ActualSHA256 != verified.SHA256 || verified.ActualSize != verified.Size {
+			return out, fmt.Errorf("refuse to adopt verified object %q: invalid verified metadata", verified.Key)
 		}
+		mediaType := verified.MediaType
+		if mediaType == "" {
+			mediaType = "application/octet-stream"
+		}
+		stored := domain.StoredObject{SHA256: verified.SHA256, MediaType: mediaType, ByteLength: verified.Size, ObjectKey: verified.Key, ScanStatus: "clean"}
 		var existing domain.StoredObject
-		err := tx.QueryRow(ctx, `SELECT sha256, media_type, byte_length, object_key, scan_status FROM stored_objects WHERE sha256=$1 OR object_key=$2`, verified.SHA256, verified.ObjectKey).Scan(&existing.SHA256, &existing.MediaType, &existing.ByteLength, &existing.ObjectKey, &existing.ScanStatus)
+		err := tx.QueryRow(ctx, `SELECT sha256, media_type, byte_length, object_key, scan_status FROM stored_objects WHERE sha256=$1 OR object_key=$2`, stored.SHA256, stored.ObjectKey).Scan(&existing.SHA256, &existing.MediaType, &existing.ByteLength, &existing.ObjectKey, &existing.ScanStatus)
 		if errors.Is(err, pgx.ErrNoRows) {
-			if _, err := tx.Exec(ctx, `INSERT INTO stored_objects (sha256, media_type, byte_length, object_key, scan_status) VALUES ($1, $2, $3, $4, 'clean')`, verified.SHA256, verified.MediaType, verified.ByteLength, verified.ObjectKey); err != nil {
-				return out, fmt.Errorf("adopt verified object %q: %w", verified.ObjectKey, err)
+			if _, err := tx.Exec(ctx, `INSERT INTO stored_objects (sha256, media_type, byte_length, object_key, scan_status) VALUES ($1, $2, $3, $4, 'clean')`, stored.SHA256, stored.MediaType, stored.ByteLength, stored.ObjectKey); err != nil {
+				return out, fmt.Errorf("adopt verified object %q: %w", stored.ObjectKey, err)
 			}
 			out.UnadoptedObjects++
 		} else if err != nil {
 			return out, err
-		} else if existing.SHA256 != verified.SHA256 || existing.ObjectKey != verified.ObjectKey || existing.ByteLength != verified.ByteLength {
-			return out, fmt.Errorf("verified object metadata conflicts for key %q or SHA %q", verified.ObjectKey, verified.SHA256)
+		} else if existing.SHA256 != stored.SHA256 || existing.ObjectKey != stored.ObjectKey || existing.ByteLength != stored.ByteLength {
+			return out, fmt.Errorf("verified object metadata conflicts for key %q or SHA %q", stored.ObjectKey, stored.SHA256)
 		}
-		rows, err := tx.Exec(ctx, `INSERT INTO review_cases (kind, status, details) SELECT 'invalid_document', 'open', jsonb_build_object('object_key', $1, 'sha256', $2, 'reason', 'verified object adopted without document linkage') WHERE NOT EXISTS (SELECT 1 FROM documents WHERE object_sha256=$2) AND NOT EXISTS (SELECT 1 FROM review_cases WHERE kind='invalid_document' AND status='open' AND details->>'object_key'=$1 AND details->>'reason'='verified object adopted without document linkage'`, verified.ObjectKey, verified.SHA256)
+		rows, err := tx.Exec(ctx, adoptUnattachedReviewQuery, stored.ObjectKey, stored.SHA256)
 		if err != nil {
 			return out, err
 		}

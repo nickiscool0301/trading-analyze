@@ -1,11 +1,14 @@
 package object
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"github.com/minio/minio-go/v7"
+	"io"
+	"sync"
 	"testing"
 	"time"
 )
@@ -22,13 +25,76 @@ func TestListVerifiedReturnsContentAddressAndMediaMetadata(t *testing.T) {
 		return out
 	}, statObject: func(context.Context, string, string, minio.StatObjectOptions) (minio.ObjectInfo, error) {
 		return minio.ObjectInfo{Key: key, Size: int64(len(payload)), ContentType: "application/pdf"}, nil
+	}, getObject: func(context.Context, string, string, minio.GetObjectOptions) (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(payload)), nil
 	}}
 	objects, err := store.ListVerified(context.Background(), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(objects) != 1 || objects[0].SHA256 != sha || objects[0].Size != int64(len(payload)) || objects[0].MediaType != "application/pdf" {
+	if len(objects) != 1 || !objects[0].Valid || objects[0].SHA256 != sha || objects[0].ActualSHA256 != sha || objects[0].Size != int64(len(payload)) || objects[0].MediaType != "application/pdf" {
 		t.Fatalf("verified metadata = %+v", objects)
+	}
+}
+
+func TestListVerifiedReportsContentMismatchWithoutAdopting(t *testing.T) {
+	payload := []byte("verified")
+	sum := sha256.Sum256(payload)
+	key := VerifiedKey(hex.EncodeToString(sum[:]))
+	store := &Store{verifiedBucket: "verified", listObjects: func(context.Context, string, minio.ListObjectsOptions) <-chan minio.ObjectInfo {
+		out := make(chan minio.ObjectInfo, 1)
+		out <- minio.ObjectInfo{Key: key, Size: int64(len(payload))}
+		close(out)
+		return out
+	}, statObject: func(context.Context, string, string, minio.StatObjectOptions) (minio.ObjectInfo, error) {
+		return minio.ObjectInfo{Key: key, Size: int64(len(payload)), ContentType: "application/pdf"}, nil
+	}, getObject: func(context.Context, string, string, minio.GetObjectOptions) (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader([]byte("tampered"))), nil
+	}}
+	objects, err := store.ListVerified(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(objects) != 1 || objects[0].Valid || objects[0].ActualSHA256 == objects[0].SHA256 || objects[0].ValidationErr == "" {
+		t.Fatalf("mismatch metadata = %+v", objects)
+	}
+}
+
+type blockingReadCloser struct {
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (r *blockingReadCloser) Read([]byte) (int, error) {
+	<-r.closed
+	return 0, io.ErrClosedPipe
+}
+
+func (r *blockingReadCloser) Close() error {
+	r.once.Do(func() { close(r.closed) })
+	return nil
+}
+
+func TestStreamObjectCancellationClosesReader(t *testing.T) {
+	reader := &blockingReadCloser{closed: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		_, _, _ = streamObject(ctx, func(context.Context, string, string, minio.GetObjectOptions) (io.ReadCloser, error) {
+			return reader, nil
+		}, "verified", "key")
+		close(done)
+	}()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("stream did not stop after cancellation")
+	}
+	select {
+	case <-reader.closed:
+	case <-time.After(time.Second):
+		t.Fatal("reader was not closed after cancellation")
 	}
 }
 

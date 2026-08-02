@@ -31,7 +31,7 @@ type VerifiedObjectLister interface {
 	ListVerified(context.Context, int) ([]object.VerifiedObject, error)
 }
 type SafeOrphanReconciler interface {
-	ReconcileOrphansWithObjects(context.Context, []domain.StoredObject) (OrphanSummary, error)
+	ReconcileOrphansWithObjects(context.Context, []object.VerifiedObject) (OrphanSummary, error)
 }
 type SourceFreshnessRepository interface {
 	SourceFreshness(context.Context, time.Time) ([]SourceFreshness, error)
@@ -311,11 +311,7 @@ func (s *OperationsService) Reconcile(ctx context.Context) error {
 			return err
 		}
 		if safe, ok := s.repo.(SafeOrphanReconciler); ok && len(objects) < 1000 {
-			metadata := make([]domain.StoredObject, len(objects))
-			for i := range objects {
-				metadata[i] = domain.StoredObject{ObjectKey: objects[i].Key, SHA256: objects[i].SHA256, ByteLength: objects[i].Size, MediaType: objects[i].MediaType, ScanStatus: "clean"}
-			}
-			_, err = safe.ReconcileOrphansWithObjects(ctx, metadata)
+			_, err = safe.ReconcileOrphansWithObjects(ctx, objects)
 			return err
 		}
 	}

@@ -71,9 +71,10 @@ mc mirror --overwrite "collector/$MINIO_QUARANTINE_BUCKET" "backups/minio/$stamp
   cd "backups/minio/$stamp/quarantine" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum
 ) > "backups/minio/$stamp/quarantine.SHA256SUMS"
 
-# Stop the scheduler process before restoring shared state.
-kill -TERM "$COLLECTOR_SCHEDULER_PID"
-wait "$COLLECTOR_SCHEDULER_PID" || test "$?" -eq 143
+# Stop the scheduler process before restoring shared state. The restore must not
+# continue if the supervisor reports the service is still active.
+sudo systemctl stop trading-analyze-collector
+systemctl is-active --quiet trading-analyze-collector && { echo "scheduler is still active; refusing restore" >&2; exit 1; } || true
 pg_restore --clean --if-exists --dbname="$DATABASE_URL" "backups/postgres/$stamp/collector.dump"
 sha256sum --check "backups/postgres/$stamp/SHA256SUMS"
 (cd "backups/minio/$stamp/verified" && sha256sum --check ../verified.SHA256SUMS)

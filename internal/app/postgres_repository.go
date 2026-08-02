@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"trading-analyze/internal/domain"
+	"trading-analyze/internal/store/object"
 	"trading-analyze/internal/store/postgres"
 )
 
@@ -57,7 +58,7 @@ func (r postgresOperationsRepository) ReconcileOrphans(ctx context.Context) (Orp
 	counts, err := r.repo.ReconcileOrphans(ctx)
 	return OrphanSummary{UnadoptedObjects: counts.StoredObjects, MissingObjects: counts.Documents, Reviews: counts.Publications}, err
 }
-func (r postgresOperationsRepository) ReconcileOrphansWithObjects(ctx context.Context, objects []domain.StoredObject) (OrphanSummary, error) {
+func (r postgresOperationsRepository) ReconcileOrphansWithObjects(ctx context.Context, objects []object.VerifiedObject) (OrphanSummary, error) {
 	counts, err := r.repo.ReconcileOrphansWithObjects(ctx, objects)
 	return OrphanSummary{MissingObjects: counts.MissingObjects, UnadoptedObjects: counts.UnadoptedObjects, Reviews: counts.Reviews}, err
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"strings"
 	"time"
@@ -39,7 +40,10 @@ func New(ctx context.Context, cfg config.Config) (*Store, error) {
 }
 
 func NewWithClient(ctx context.Context, client *minio.Client, verifiedBucket, quarantineBucket string) (*Store, error) {
-	store := &Store{client: client, verifiedBucket: verifiedBucket, quarantineBucket: quarantineBucket, listObjects: client.ListObjects, statObject: client.StatObject}
+	store := &Store{client: client, verifiedBucket: verifiedBucket, quarantineBucket: quarantineBucket, listObjects: client.ListObjects, statObject: client.StatObject, getObject: func(ctx context.Context, bucket, key string, opts minio.GetObjectOptions) (io.ReadCloser, error) {
+		object, err := client.GetObject(ctx, bucket, key, opts)
+		return object, err
+	}}
 	for _, bucket := range []string{verifiedBucket, quarantineBucket} {
 		err := client.MakeBucket(ctx, bucket, minio.MakeBucketOptions{})
 		if err != nil && !bucketExists(ctx, client, bucket) {
@@ -133,25 +137,43 @@ func (s *Store) ListVerified(ctx context.Context, limit int) ([]VerifiedObject, 
 			continue
 		}
 		if !hitLimit {
+			verified := VerifiedObject{Key: item.Key, Size: item.Size}
 			if s.statObject != nil {
 				stat, err := s.statObject(listCtx, s.verifiedBucket, item.Key, minio.StatObjectOptions{})
 				if err != nil {
-					if listErr == nil {
-						listErr = err
-					}
+					verified.ValidationErr = err.Error()
+					result = append(result, verified)
 					continue
 				}
 				item = stat
 			}
 			sha := path.Base(item.Key)
 			if VerifiedKey(sha) != item.Key {
-				sha = ""
+				verified.ValidationErr = "verified object key is not content addressed"
+			} else {
+				verified.SHA256 = sha
 			}
 			mediaType := item.ContentType
 			if strings.TrimSpace(mediaType) == "" {
 				mediaType = "application/octet-stream"
 			}
-			result = append(result, VerifiedObject{Key: item.Key, SHA256: sha, Size: item.Size, MediaType: mediaType})
+			verified.Size, verified.MediaType = item.Size, mediaType
+			if verified.ValidationErr == "" && s.getObject != nil {
+				actualSHA, actualSize, err := streamObject(listCtx, s.getObject, s.verifiedBucket, item.Key)
+				verified.ActualSHA256, verified.ActualSize = actualSHA, actualSize
+				if err != nil {
+					if listCtx.Err() != nil && ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					verified.ValidationErr = err.Error()
+				} else if actualSHA != verified.SHA256 || actualSize != verified.Size {
+					verified.ValidationErr = "verified object content does not match key or stat size"
+				}
+			} else if verified.ValidationErr == "" {
+				verified.ValidationErr = "verified object byte stream is not configured"
+			}
+			verified.Valid = verified.ValidationErr == "" && verified.SHA256 != ""
+			result = append(result, verified)
 			if len(result) == limit {
 				hitLimit = true
 				cancel()
@@ -165,6 +187,32 @@ func (s *Store) ListVerified(ctx context.Context, limit int) ([]VerifiedObject, 
 		return nil, err
 	}
 	return result, nil
+}
+
+func streamObject(ctx context.Context, open func(context.Context, string, string, minio.GetObjectOptions) (io.ReadCloser, error), bucket, key string) (string, int64, error) {
+	body, err := open(ctx, bucket, key, minio.GetObjectOptions{})
+	if err != nil {
+		return "", 0, err
+	}
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = body.Close()
+		case <-done:
+		}
+	}()
+	hasher := sha256.New()
+	size, copyErr := io.Copy(hasher, body)
+	closeErr := body.Close()
+	close(done)
+	if copyErr != nil {
+		return "", size, copyErr
+	}
+	if closeErr != nil {
+		return "", size, closeErr
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), size, nil
 }
 
 func (s *Store) VerifiedBucket() string   { return s.verifiedBucket }

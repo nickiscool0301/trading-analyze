@@ -123,3 +123,34 @@ Cannot connect to the Docker daemon at unix:///Users/nick/.docker/run/docker.soc
 ```
 
 Full-stack acceptance remains unclaimed.
+
+## Final Corrections Follow-up
+
+- Fixed the adoption ReviewCase SQL predicate and added a non-Docker balanced-predicate/unit construction test; PostgreSQL/Testcontainers remains the canonical execution path.
+- Verified-object reconciliation now stats each bounded listing result and streams MinIO bytes through SHA-256 without buffering the object. It compares content SHA and byte length to the content-addressed key and stat metadata before clean adoption, preserves media type, closes streams on context cancellation, and emits one idempotent ReviewInvalidDocument case with expected/actual details for read, hash, key, or size mismatch. Mismatched objects remain retained in the verified namespace; quarantine is not automatic because immutable verified content is never deleted.
+- Added object-store streaming, tamper, and cancellation tests plus a real-MinIO acceptance case for mismatch and idempotent rerun.
+- Restore instructions now stop `trading-analyze-collector` through systemd and fail closed if it remains active before restoring PostgreSQL or MinIO.
+
+Final correction verification:
+
+```text
+go test ./internal/store/object ./internal/store/postgres ./internal/app PASS
+go test ./...                             PASS
+go test -race ./...                       PASS
+go vet ./...                              PASS
+gofmt (changed Go files)                  PASS
+git diff --check                          PASS
+docker compose config                     PASS
+```
+
+The Docker-gated integration suite remains deterministic and truthful when Docker is unavailable; no full-stack pass is claimed.
+
+Final Docker attempt:
+
+```text
+docker compose up -d --wait
+unable to get image 'clamav/clamav:1.4': Cannot connect to the Docker daemon at unix:///Users/nick/.docker/run/docker.sock. Is the docker daemon running?
+
+docker compose ps --format json
+Cannot connect to the Docker daemon at unix:///Users/nick/.docker/run/docker.sock. Is the docker daemon running?
+```
