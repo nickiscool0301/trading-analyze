@@ -28,10 +28,15 @@ func (c ClamAV) Scan(ctx context.Context, r io.Reader) (ScanStatus, error) {
 	}
 	defer conn.Close()
 	stopClose := make(chan struct{})
+	readerCloser, canCloseReader := r.(io.Closer)
+	// A non-closable reader blocked in Read cannot be interrupted through io.Reader alone.
 	go func() {
 		select {
 		case <-ctx.Done():
 			_ = conn.Close()
+			if canCloseReader {
+				_ = readerCloser.Close()
+			}
 		case <-stopClose:
 		}
 	}()
@@ -52,6 +57,9 @@ func (c ClamAV) Scan(ctx context.Context, r io.Reader) (ScanStatus, error) {
 			return ScanError, err
 		}
 		n, readErr := r.Read(chunk)
+		if err := ctx.Err(); err != nil {
+			return ScanError, err
+		}
 		if n > 0 {
 			var size [4]byte
 			binary.BigEndian.PutUint32(size[:], uint32(n))
@@ -66,7 +74,7 @@ func (c ClamAV) Scan(ctx context.Context, r io.Reader) (ScanStatus, error) {
 			break
 		}
 		if readErr != nil {
-			return ScanError, readErr
+			return ScanError, scanContextError(ctx, readErr)
 		}
 	}
 	if _, err := conn.Write([]byte{0, 0, 0, 0}); err != nil {

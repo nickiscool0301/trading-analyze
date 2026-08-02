@@ -80,6 +80,7 @@ func (v Validator) Validate(ctx context.Context, r io.Reader) (Result, error) {
 		rejected.Reason = err.Error()
 		return Result{}, &validationError{cause: err, rejected: rejected}
 	}
+	// Scan only receives an in-memory reader, so upstream input cannot block during scanning.
 	status, scanErr := v.scanner.Scan(ctx, bytes.NewReader(payload))
 	if scanErr != nil || status == ScanError {
 		rejected.Reason = ErrScan.Error()

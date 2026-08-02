@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -192,5 +193,102 @@ func TestClamAVScanCancellationInterruptsBlockedSocket(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("scan remained blocked after cancellation")
+	}
+}
+
+func TestClamAVScanCancellationClosesBlockingReader(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	accepted := make(chan struct{})
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+		close(accepted)
+		_, _ = io.Copy(io.Discard, conn)
+	}()
+	reader := newBlockingClosableReader()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, scanErr := NewClamAV(listener.Addr().String(), 5*time.Second).Scan(ctx, reader)
+		result <- scanErr
+	}()
+	select {
+	case <-accepted:
+	case <-time.After(time.Second):
+		t.Fatal("scanner did not connect")
+	}
+	select {
+	case <-reader.started:
+	case <-time.After(time.Second):
+		t.Fatal("scanner did not start reading payload")
+	}
+	cancel()
+	select {
+	case scanErr := <-result:
+		if !errors.Is(scanErr, context.Canceled) {
+			t.Fatalf("error = %v, want context.Canceled", scanErr)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("scan remained blocked on closable reader")
+	}
+}
+
+type blockingClosableReader struct {
+	started   chan struct{}
+	closed    chan struct{}
+	startOnce sync.Once
+	closeOnce sync.Once
+}
+
+func newBlockingClosableReader() *blockingClosableReader {
+	return &blockingClosableReader{started: make(chan struct{}), closed: make(chan struct{})}
+}
+
+func (r *blockingClosableReader) Read([]byte) (int, error) {
+	r.startOnce.Do(func() { close(r.started) })
+	<-r.closed
+	return 0, io.ErrClosedPipe
+}
+
+func (r *blockingClosableReader) Close() error {
+	r.closeOnce.Do(func() { close(r.closed) })
+	return nil
+}
+
+type cancelingErrorReader struct {
+	cancel context.CancelFunc
+}
+
+func (r cancelingErrorReader) Read([]byte) (int, error) {
+	r.cancel()
+	return 0, errors.New("reader failed")
+}
+
+func TestClamAVScanMapsReaderErrorToConcurrentCancellation(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr == nil {
+			defer conn.Close()
+			_, _ = io.Copy(io.Discard, conn)
+		}
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, scanErr := NewClamAV(listener.Addr().String(), time.Second).Scan(ctx, cancelingErrorReader{cancel: cancel})
+	if !errors.Is(scanErr, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled", scanErr)
 	}
 }
