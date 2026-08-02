@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -35,6 +36,52 @@ func TestUpsertFinancialReportIsIdempotent(t *testing.T) {
 	}
 	if first.ID == "" || first.ID != second.ID {
 		t.Fatalf("ids differ or are empty: %q %q", first.ID, second.ID)
+	}
+}
+
+func TestPersistCandidateRejectsCrossReportSupersessionAtomically(t *testing.T) {
+	ctx := context.Background()
+	repo, db := newTestRepositoryAndPool(t)
+	issuer := repoIssuer(t, repo)
+	source, err := repo.UpsertSource(ctx, domain.Source{ID: "atomic-source", IssuerID: issuer.ID, OwnerKind: domain.SourceIssuerIR, Name: "IR", SeedURL: "https://issuer.example", AdapterKind: domain.AdapterHTML, Cadence: "daily", AllowedArtifactHosts: []string{"issuer.example"}, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := repo.UpsertFinancialReport(ctx, domain.FinancialReport{IssuerID: issuer.ID, FiscalPeriodEnd: time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC), PeriodKind: domain.PeriodAnnual, ReportType: domain.ReportFinancialStatement, Scope: domain.ScopeConsolidated, Assurance: domain.AssuranceAudited})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := repo.UpsertFinancialReport(ctx, domain.FinancialReport{IssuerID: issuer.ID, FiscalPeriodEnd: time.Date(2024, 12, 31, 0, 0, 0, 0, time.UTC), PeriodKind: domain.PeriodAnnual, ReportType: domain.ReportFinancialStatement, Scope: domain.ScopeConsolidated, Assurance: domain.AssuranceAudited})
+	if err != nil {
+		t.Fatal(err)
+	}
+	superseded, err := repo.CreateRevision(ctx, domain.ReportRevision{FinancialReportID: second.ID, RevisionKind: domain.RevisionOriginal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = repo.PersistCandidate(ctx, domain.CandidateRecord{
+		Report:      first,
+		Revision:    domain.ReportRevision{FinancialReportID: first.ID, RevisionKind: domain.RevisionCorrection, SupersedesRevisionID: superseded.ID},
+		Object:      domain.StoredObject{SHA256: "atomic-object", MediaType: "application/pdf", ByteLength: 1, ObjectKey: "atomic-object", ScanStatus: "clean"},
+		Document:    domain.Document{ObjectSHA256: "atomic-object", Language: domain.LanguageVietnamese},
+		Publication: domain.Publication{SourceID: source.ID, LandingURL: "https://issuer.example/report", ArtifactURL: "https://issuer.example/report.pdf", FinalURL: "https://issuer.example/report.pdf", RetrievedAt: time.Now().UTC(), OriginalTitle: "report"},
+	})
+	if !errors.Is(err, domain.ErrCrossReportSupersession) {
+		t.Fatalf("expected cross-report conflict, got %v", err)
+	}
+	queries := map[string]string{
+		"stored_objects": "SELECT count(*) FROM stored_objects WHERE sha256=$1",
+		"documents":      "SELECT count(*) FROM documents WHERE object_sha256=$1",
+		"publications":   "SELECT count(*) FROM publications p JOIN documents d ON d.id=p.document_id WHERE d.object_sha256=$1",
+	}
+	for table, query := range queries {
+		var count int
+		if err := db.QueryRow(ctx, query, "atomic-object").Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("%s retained %d rows after rollback", table, count)
+		}
 	}
 }
 

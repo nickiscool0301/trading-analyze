@@ -22,3 +22,16 @@
 - `go test -race ./internal/collect ./internal/store/postgres -v`: pass; PostgreSQL container tests skipped because Docker is unavailable.
 - `CGO_ENABLED=0 go test -mod=readonly ./...`: pass; same recognized Docker-only skips.
 - `git diff --check`: pass.
+
+## Review Changes
+
+- `collect.ObjectStore` now matches production quarantine semantics with full `validate.Rejected` metadata, creation-aware verified puts, and verified-object compensation.
+- `Service` no longer uses process-local persistence maps. `Repository.PersistCandidate` returns creation outcomes from the PostgreSQL transaction.
+- Candidate report, revision relationship validation, stored-object metadata, Document, and Publication commit atomically after immutable object upload. A newly created object is deleted when the DB transaction fails; pre-existing content is retained for reconciliation.
+- Panic finalization records a failure, joins ordinary finalizer errors on non-panic paths, and re-panics the original value.
+
+## Additional Evidence
+
+- `TestRunUsesRepositoryStateAcrossServiceInstances` verifies counters using a fresh Service sharing repository state.
+- `TestRunFinalizesPanicAndRepanicsOriginalValue` verifies FinishRun receives a panic failure and the original panic is preserved.
+- `TestPersistCandidateRejectsCrossReportSupersessionAtomically` verifies PostgreSQL rollback of stored object, Document, and Publication metadata; skipped only when Docker is unavailable.

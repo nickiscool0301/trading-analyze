@@ -260,6 +260,94 @@ RETURNING id, source_id, document_id, landing_url, artifact_url, final_url, publ
 	return out, nil
 }
 
+func (r *Repository) PersistCandidate(ctx context.Context, record domain.CandidateRecord) (domain.CandidatePersistResult, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return domain.CandidatePersistResult{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	reportRow := tx.QueryRow(ctx, `INSERT INTO financial_reports (id, issuer_id, fiscal_period_end, period_kind, report_type, scope, assurance)
+VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7)
+ON CONFLICT (issuer_id, fiscal_period_end, period_kind, report_type, scope, assurance) DO UPDATE SET issuer_id=EXCLUDED.issuer_id
+RETURNING id, issuer_id, fiscal_period_end, period_kind, report_type, scope, assurance`, uuidArg(record.Report.ID), record.Report.IssuerID, record.Report.FiscalPeriodEnd, record.Report.PeriodKind, record.Report.ReportType, record.Report.Scope, record.Report.Assurance)
+	report, err := scanFinancialReport(reportRow)
+	if err != nil {
+		return domain.CandidatePersistResult{}, identityConflict("persist financial report", err)
+	}
+
+	objectCreated := false
+	objectTag, err := tx.Exec(ctx, `INSERT INTO stored_objects (sha256, media_type, byte_length, object_key, scan_status) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (sha256) DO NOTHING`, record.Object.SHA256, record.Object.MediaType, record.Object.ByteLength, record.Object.ObjectKey, record.Object.ScanStatus)
+	if err != nil {
+		return domain.CandidatePersistResult{}, fmt.Errorf("persist stored object: %w", err)
+	}
+	objectCreated = objectTag.RowsAffected() == 1
+	var object domain.StoredObject
+	if err := tx.QueryRow(ctx, `SELECT sha256, media_type, byte_length, object_key, scan_status FROM stored_objects WHERE sha256=$1`, record.Object.SHA256).Scan(&object.SHA256, &object.MediaType, &object.ByteLength, &object.ObjectKey, &object.ScanStatus); err != nil {
+		return domain.CandidatePersistResult{}, fmt.Errorf("read stored object: %w", err)
+	}
+
+	revision := record.Revision
+	revision.FinancialReportID = report.ID
+	if revision.SupersedesRevisionID != "" {
+		var supersededReportID string
+		err := tx.QueryRow(ctx, `SELECT financial_report_id::text FROM report_revisions WHERE id=$1`, revision.SupersedesRevisionID).Scan(&supersededReportID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return domain.CandidatePersistResult{}, fmt.Errorf("read superseded revision: %w", err)
+		}
+		if err == nil && supersededReportID != report.ID {
+			return domain.CandidatePersistResult{}, domain.ErrCrossReportSupersession
+		}
+	}
+	revisionRow := tx.QueryRow(ctx, `INSERT INTO report_revisions (id, financial_report_id, revision_kind, published_at, supersedes_revision_id)
+VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5::uuid)
+ON CONFLICT (financial_report_id, revision_kind, (COALESCE(published_at, '-infinity'::timestamptz))) DO UPDATE SET supersedes_revision_id=EXCLUDED.supersedes_revision_id
+RETURNING id, financial_report_id, revision_kind, published_at, COALESCE(supersedes_revision_id::text, '')`, uuidArg(revision.ID), revision.FinancialReportID, revision.RevisionKind, revision.PublishedAt, uuidArg(revision.SupersedesRevisionID))
+	var persistedRevision domain.ReportRevision
+	if err := revisionRow.Scan(&persistedRevision.ID, &persistedRevision.FinancialReportID, &persistedRevision.RevisionKind, &persistedRevision.PublishedAt, &persistedRevision.SupersedesRevisionID); err != nil {
+		return domain.CandidatePersistResult{}, identityConflict("persist revision", err)
+	}
+
+	document := record.Document
+	document.ReportRevisionID = persistedRevision.ID
+	documentRow := tx.QueryRow(ctx, `INSERT INTO documents (id, report_revision_id, object_sha256, language)
+VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4)
+ON CONFLICT (report_revision_id, object_sha256, language) DO UPDATE SET language=EXCLUDED.language
+RETURNING id, report_revision_id, object_sha256, language`, uuidArg(document.ID), document.ReportRevisionID, document.ObjectSHA256, document.Language)
+	var persistedDocument domain.Document
+	if err := documentRow.Scan(&persistedDocument.ID, &persistedDocument.ReportRevisionID, &persistedDocument.ObjectSHA256, &persistedDocument.Language); err != nil {
+		return domain.CandidatePersistResult{}, identityConflict("persist document", err)
+	}
+
+	headers, err := jsonValue(record.Publication.ResponseHeaders)
+	if err != nil {
+		return domain.CandidatePersistResult{}, err
+	}
+	publication := record.Publication
+	publication.DocumentID = persistedDocument.ID
+	publicationCreated := false
+	publicationTag, err := tx.Exec(ctx, `INSERT INTO publications (id, source_id, document_id, landing_url, artifact_url, final_url, published_at, retrieved_at, original_title, original_category, response_headers)
+VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+ON CONFLICT (source_id, artifact_url, document_id) DO NOTHING`, uuidArg(publication.ID), publication.SourceID, publication.DocumentID, publication.LandingURL, publication.ArtifactURL, publication.FinalURL, publication.PublishedAt, publication.RetrievedAt, publication.OriginalTitle, publication.OriginalCategory, headers)
+	if err != nil {
+		return domain.CandidatePersistResult{}, fmt.Errorf("persist publication: %w", err)
+	}
+	publicationCreated = publicationTag.RowsAffected() == 1
+	var persistedPublication domain.Publication
+	var rawHeaders []byte
+	if err := tx.QueryRow(ctx, `SELECT id, source_id, document_id, landing_url, artifact_url, final_url, published_at, retrieved_at, original_title, original_category, response_headers FROM publications WHERE source_id=$1 AND artifact_url=$2 AND document_id=$3`, publication.SourceID, publication.ArtifactURL, publication.DocumentID).Scan(&persistedPublication.ID, &persistedPublication.SourceID, &persistedPublication.DocumentID, &persistedPublication.LandingURL, &persistedPublication.ArtifactURL, &persistedPublication.FinalURL, &persistedPublication.PublishedAt, &persistedPublication.RetrievedAt, &persistedPublication.OriginalTitle, &persistedPublication.OriginalCategory, &rawHeaders); err != nil {
+		return domain.CandidatePersistResult{}, fmt.Errorf("read publication: %w", err)
+	}
+	if err := json.Unmarshal(rawHeaders, &persistedPublication.ResponseHeaders); err != nil {
+		return domain.CandidatePersistResult{}, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return domain.CandidatePersistResult{}, err
+	}
+	return domain.CandidatePersistResult{Report: report, Revision: persistedRevision, Object: object, Document: persistedDocument, Publication: persistedPublication, ObjectCreated: objectCreated, PublicationCreated: publicationCreated}, nil
+}
+
 func summaryJSON(run domain.CollectionRun) ([]byte, error) { return jsonValue(run.Summary) }
 
 func (r *Repository) StartRun(ctx context.Context, source domain.Source, issuer domain.Issuer, window adapters.DateWindow) (domain.CollectionRun, error) {

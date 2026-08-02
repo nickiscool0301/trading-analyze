@@ -59,6 +59,24 @@ type RunSummary struct {
 	NewPublications int
 }
 
+type CandidateRecord struct {
+	Report      FinancialReport
+	Revision    ReportRevision
+	Object      StoredObject
+	Document    Document
+	Publication Publication
+}
+
+type CandidatePersistResult struct {
+	Report             FinancialReport
+	Revision           ReportRevision
+	Object             StoredObject
+	Document           Document
+	Publication        Publication
+	ObjectCreated      bool
+	PublicationCreated bool
+}
+
 type CollectionRun struct {
 	ID              string
 	SourceID        string

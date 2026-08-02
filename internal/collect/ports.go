@@ -20,12 +20,15 @@ type Repository interface {
 	CreateDocument(context.Context, domain.Document) (domain.Document, error)
 	CreatePublication(context.Context, domain.Publication) (domain.Publication, error)
 	CreateReviewCase(context.Context, domain.ReviewCase) (domain.ReviewCase, error)
+	PersistCandidate(context.Context, domain.CandidateRecord) (domain.CandidatePersistResult, error)
 	FinishRun(context.Context, domain.CollectionRun, domain.RunSummary, error) error
 }
 
 type ObjectStore interface {
 	PutVerified(context.Context, validate.Result) (string, error)
-	PutQuarantine(context.Context, string, []byte) (string, error)
+	PutVerifiedWithCreated(context.Context, validate.Result) (string, bool, error)
+	PutQuarantine(context.Context, validate.Rejected) (string, error)
+	DeleteVerified(context.Context, string) error
 }
 
 type Classifier interface {

@@ -46,6 +46,18 @@ func TestRunDoesNotDuplicateRepeatedPublication(t *testing.T) {
 	}
 }
 
+func TestRunUsesRepositoryStateAcrossServiceInstances(t *testing.T) {
+	fixture := newServiceFixture([]byte("same report"))
+	if _, err := fixture.service.Run(context.Background(), fixture.hoseSource, fixture.issuer, fixture.window); err != nil {
+		t.Fatal(err)
+	}
+	secondService := New(fixture.repo, fakeRegistry{adapters: map[domain.AdapterKind]adapters.SourceAdapter{domain.AdapterHOSEDisclosures: fixture.fetch, domain.AdapterHTML: fixture.fetch}}, fixture.classifier, fixture.validator, fixture.objects)
+	second, err := secondService.Run(context.Background(), fixture.irSource, fixture.issuer, fixture.window)
+	if err != nil || second.Deduplicated != 1 || second.Verified != 0 {
+		t.Fatalf("summary=%+v err=%v", second, err)
+	}
+}
+
 func TestRunDerivesReportAndRevisionFromClassification(t *testing.T) {
 	fixture := newServiceFixture([]byte("report"))
 	fixture.classifier.result = classify.Result{
@@ -77,6 +89,9 @@ func TestRunQuarantinesOnlySafeRejectedPayload(t *testing.T) {
 	summary, err := fixture.service.Run(context.Background(), fixture.hoseSource, fixture.issuer, fixture.window)
 	if err != nil || summary.Rejected != 1 || summary.Quarantined != 1 || fixture.objects.quarantineCalls != 1 {
 		t.Fatalf("summary=%+v err=%v quarantine=%d", summary, err, fixture.objects.quarantineCalls)
+	}
+	if !fixture.objects.lastRejected.SafeToQuarantine || fixture.objects.lastRejected.Reason != "invalid document" {
+		t.Fatalf("rejection metadata=%+v", fixture.objects.lastRejected)
 	}
 
 	fixture = newServiceFixture([]byte("infected"))
@@ -145,6 +160,31 @@ func TestRunFinishesInterruptedRunAndJoinsFinishError(t *testing.T) {
 	}
 }
 
+func TestRunFinalizesPanicAndRepanicsOriginalValue(t *testing.T) {
+	fixture := newServiceFixture([]byte("report"))
+	fixture.fetch.panicValue = "boom"
+	fixture.repo.finishErr = errors.New("finish failed")
+	defer func() {
+		recovered := recover()
+		if recovered != "boom" {
+			t.Fatalf("recovered=%v", recovered)
+		}
+		if fixture.repo.finishCalls != 1 || fixture.repo.finishedErr == nil || !strings.Contains(fixture.repo.finishedErr.Error(), "panic") {
+			t.Fatalf("finish calls=%d runErr=%v", fixture.repo.finishCalls, fixture.repo.finishedErr)
+		}
+	}()
+	fixture.service.Run(context.Background(), fixture.hoseSource, fixture.issuer, fixture.window)
+}
+
+func TestRunCompensatesNewObjectWhenAtomicPersistenceFails(t *testing.T) {
+	fixture := newServiceFixture([]byte("report"))
+	fixture.repo.persistErr = errors.New("transaction failed")
+	_, err := fixture.service.Run(context.Background(), fixture.hoseSource, fixture.issuer, fixture.window)
+	if !errors.Is(err, fixture.repo.persistErr) || fixture.objects.deleteCalls != 1 {
+		t.Fatalf("err=%v delete calls=%d", err, fixture.objects.deleteCalls)
+	}
+}
+
 type testRejectedError struct{ rejected validate.Rejected }
 
 func (e *testRejectedError) Error() string { return e.rejected.Error() }
@@ -197,6 +237,7 @@ type fakeAdapter struct {
 	err         error
 	discoverErr error
 	candidate   domain.Candidate
+	panicValue  any
 }
 
 func (a *fakeAdapter) Discover(context.Context, domain.Source, domain.Issuer, adapters.DateWindow) ([]domain.Candidate, error) {
@@ -209,6 +250,9 @@ func (a *fakeAdapter) Discover(context.Context, domain.Source, domain.Issuer, ad
 	return []domain.Candidate{{SourceID: "hose", IssuerID: "issuer", LandingURL: "https://hose.example/landing", ArtifactURL: "https://hose.example/report.pdf", OriginalTitle: "Consolidated annual financial statements 2025 audited"}}, nil
 }
 func (a *fakeAdapter) Fetch(context.Context, domain.Candidate) (adapters.FetchedDocument, error) {
+	if a.panicValue != nil {
+		panic(a.panicValue)
+	}
 	if a.err != nil {
 		return adapters.FetchedDocument{}, a.err
 	}
@@ -244,16 +288,32 @@ func (v *fakeValidator) Validate(_ context.Context, reader io.Reader) (validate.
 	return validate.Result{SHA256: hex.EncodeToString(sum[:]), MediaType: "application/pdf", ByteLength: int64(len(payload)), Bytes: payload}, nil
 }
 
-type fakeObjectStore struct{ puts, quarantineCalls int }
+type fakeObjectStore struct {
+	puts, quarantineCalls int
+	verified              map[string]bool
+	lastRejected          validate.Rejected
+	deleteCalls           int
+}
 
 func (s *fakeObjectStore) PutVerified(context.Context, validate.Result) (string, error) {
 	s.puts++
 	return "verified-key", nil
 }
-func (s *fakeObjectStore) PutQuarantine(context.Context, string, []byte) (string, error) {
+func (s *fakeObjectStore) PutVerifiedWithCreated(_ context.Context, result validate.Result) (string, bool, error) {
+	if s.verified == nil {
+		s.verified = map[string]bool{}
+	}
+	created := !s.verified[result.SHA256]
+	s.verified[result.SHA256] = true
+	s.puts++
+	return "verified-key", created, nil
+}
+func (s *fakeObjectStore) PutQuarantine(_ context.Context, rejected validate.Rejected) (string, error) {
 	s.quarantineCalls++
+	s.lastRejected = rejected
 	return "quarantine-key", nil
 }
+func (s *fakeObjectStore) DeleteVerified(context.Context, string) error { s.deleteCalls++; return nil }
 
 type fakeRepository struct {
 	objects, documents, publications, reviewCases, finishCalls int
@@ -261,9 +321,12 @@ type fakeRepository struct {
 	revision                                                   domain.ReportRevision
 	document                                                   domain.Document
 	finishErr                                                  error
+	finishedErr                                                error
 	revisionErr                                                error
+	persistErr                                                 error
 	objectKeys                                                 map[string]bool
 	documentKeys                                               map[string]bool
+	publicationKeys                                            map[string]bool
 }
 
 func (r *fakeRepository) StartRun(context.Context, domain.Source, domain.Issuer, adapters.DateWindow) (domain.CollectionRun, error) {
@@ -330,7 +393,52 @@ func (r *fakeRepository) CreateReviewCase(context.Context, domain.ReviewCase) (d
 	r.reviewCases++
 	return domain.ReviewCase{ID: "review"}, nil
 }
-func (r *fakeRepository) FinishRun(context.Context, domain.CollectionRun, domain.RunSummary, error) error {
+func (r *fakeRepository) PersistCandidate(_ context.Context, record domain.CandidateRecord) (domain.CandidatePersistResult, error) {
+	if r.persistErr != nil {
+		return domain.CandidatePersistResult{}, r.persistErr
+	}
+	if r.revisionErr != nil {
+		return domain.CandidatePersistResult{}, r.revisionErr
+	}
+	record.Report.ID = "report"
+	record.Revision.ID = "revision"
+	record.Revision.FinancialReportID = record.Report.ID
+	record.Document.ID = "document"
+	record.Document.ReportRevisionID = record.Revision.ID
+	record.Publication.ID = "publication"
+	record.Publication.DocumentID = record.Document.ID
+	if r.objectKeys == nil {
+		r.objectKeys = map[string]bool{}
+	}
+	if r.documentKeys == nil {
+		r.documentKeys = map[string]bool{}
+	}
+	if r.publicationKeys == nil {
+		r.publicationKeys = map[string]bool{}
+	}
+	r.report = record.Report
+	r.revision = record.Revision
+	r.document = record.Document
+	objectCreated := !r.objectKeys[record.Object.SHA256]
+	if objectCreated {
+		r.objectKeys[record.Object.SHA256] = true
+		r.objects++
+	}
+	documentKey := record.Revision.ID + "|" + record.Object.SHA256 + "|" + string(record.Document.Language)
+	if !r.documentKeys[documentKey] {
+		r.documentKeys[documentKey] = true
+		r.documents++
+	}
+	publicationKey := record.Publication.SourceID + "|" + record.Publication.ArtifactURL + "|" + record.Document.ID
+	publicationCreated := !r.publicationKeys[publicationKey]
+	if publicationCreated {
+		r.publicationKeys[publicationKey] = true
+		r.publications++
+	}
+	return domain.CandidatePersistResult{Report: record.Report, Revision: record.Revision, Object: record.Object, Document: record.Document, Publication: record.Publication, ObjectCreated: objectCreated, PublicationCreated: publicationCreated}, nil
+}
+func (r *fakeRepository) FinishRun(_ context.Context, _ domain.CollectionRun, _ domain.RunSummary, runErr error) error {
 	r.finishCalls++
+	r.finishedErr = runErr
 	return r.finishErr
 }

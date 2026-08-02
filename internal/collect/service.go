@@ -3,8 +3,8 @@ package collect
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
-	"sync"
 	"time"
 
 	"trading-analyze/internal/adapters"
@@ -25,15 +25,10 @@ type Service struct {
 	classifier Classifier
 	validator  Validator
 	objects    ObjectStore
-
-	mu              sync.Mutex
-	verifiedObjects map[string]struct{}
-	publications    map[string]struct{}
 }
 
 func New(repo Repository, registry AdapterRegistry, classifier Classifier, validator Validator, objects ObjectStore) *Service {
-	return &Service{repo: repo, adapters: registry, classifier: classifier, validator: validator, objects: objects,
-		verifiedObjects: make(map[string]struct{}), publications: make(map[string]struct{})}
+	return &Service{repo: repo, adapters: registry, classifier: classifier, validator: validator, objects: objects}
 }
 
 func (s *Service) Run(ctx context.Context, source domain.Source, issuer domain.Issuer, window adapters.DateWindow) (summary domain.RunSummary, runErr error) {
@@ -42,10 +37,19 @@ func (s *Service) Run(ctx context.Context, source domain.Source, issuer domain.I
 		return summary, err
 	}
 	defer func() {
+		if recovered := recover(); recovered != nil {
+			panicErr := fmt.Errorf("collection panic: %v", recovered)
+			finished := time.Now().UTC()
+			run.FinishedAt = &finished
+			run.Status = domain.RunFailed
+			finishErr := finishRun(s.repo, ctx, run, summary, panicErr)
+			runErr = errors.Join(panicErr, finishErr)
+			panic(recovered)
+		}
 		finished := time.Now().UTC()
 		run.FinishedAt = &finished
 		run.Status = statusFor(summary, runErr)
-		finishErr := s.repo.FinishRun(ctx, run, summary, runErr)
+		finishErr := finishRun(s.repo, ctx, run, summary, runErr)
 		runErr = errors.Join(runErr, finishErr)
 	}()
 
@@ -74,6 +78,15 @@ func (s *Service) Run(ctx context.Context, source domain.Source, issuer domain.I
 		}
 	}
 	return summary, nil
+}
+
+func finishRun(repo Repository, ctx context.Context, run domain.CollectionRun, summary domain.RunSummary, runErr error) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("finish run panic: %v", recovered)
+		}
+	}()
+	return repo.FinishRun(ctx, run, summary, runErr)
 }
 
 func statusFor(summary domain.RunSummary, err error) domain.RunStatus {
@@ -110,38 +123,33 @@ func (s *Service) collectCandidate(ctx context.Context, source domain.Source, is
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	key, err := s.objects.PutVerified(ctx, validated)
+	key, objectCreated, err := s.objects.PutVerifiedWithCreated(ctx, validated)
 	if err != nil {
 		return err
 	}
-	if err := s.persistVerified(ctx, validated, key, summary); err != nil {
-		return err
+	record := domain.CandidateRecord{
+		Report:      reportFromResult(issuer, result),
+		Revision:    revisionFromCandidate("", storedCandidate, result),
+		Object:      domain.StoredObject{SHA256: validated.SHA256, MediaType: validated.MediaType, ByteLength: validated.ByteLength, ObjectKey: key, ScanStatus: "clean"},
+		Document:    domain.Document{ObjectSHA256: validated.SHA256, Language: result.Language},
+		Publication: domain.Publication{SourceID: source.ID, LandingURL: storedCandidate.LandingURL, ArtifactURL: storedCandidate.ArtifactURL, FinalURL: fetched.FinalURL, PublishedAt: storedCandidate.PublishedAt, RetrievedAt: time.Now().UTC(), OriginalTitle: storedCandidate.OriginalTitle, OriginalCategory: storedCandidate.OriginalCategory, ResponseHeaders: fetched.Headers},
 	}
-	report, err := s.repo.UpsertFinancialReport(ctx, reportFromResult(issuer, result))
+	persisted, err := s.repo.PersistCandidate(ctx, record)
 	if err != nil {
+		if objectCreated {
+			return errors.Join(err, s.objects.DeleteVerified(ctx, key))
+		}
 		return err
 	}
-	revisionRecord := revisionFromCandidate(report.ID, storedCandidate, result)
-	if supersededReportID, ok := storedCandidate.Metadata["supersedes_financial_report_id"].(string); ok && supersededReportID != "" && supersededReportID != report.ID {
-		return domain.ErrCrossReportSupersession
+	if persisted.ObjectCreated {
+		summary.Verified++
+		summary.NewObjects++
+	} else {
+		summary.Deduplicated++
 	}
-	revision, err := s.repo.CreateRevision(ctx, revisionRecord)
-	if err != nil {
-		return err
+	if persisted.PublicationCreated {
+		summary.NewPublications++
 	}
-	document, err := s.repo.CreateDocument(ctx, domain.Document{ReportRevisionID: revision.ID, ObjectSHA256: validated.SHA256, Language: result.Language})
-	if err != nil {
-		return err
-	}
-	publicationKey := source.ID + "|" + storedCandidate.ArtifactURL + "|" + document.ID
-	if s.seenPublication(publicationKey) {
-		return nil
-	}
-	publication := domain.Publication{SourceID: source.ID, DocumentID: document.ID, LandingURL: storedCandidate.LandingURL, ArtifactURL: storedCandidate.ArtifactURL, FinalURL: fetched.FinalURL, PublishedAt: storedCandidate.PublishedAt, RetrievedAt: time.Now().UTC(), OriginalTitle: storedCandidate.OriginalTitle, OriginalCategory: storedCandidate.OriginalCategory, ResponseHeaders: fetched.Headers}
-	if err := s.createPublication(ctx, publication, summary); err != nil {
-		return err
-	}
-	s.rememberPublication(publicationKey)
 	return nil
 }
 
@@ -160,28 +168,6 @@ func (s *Service) validateAndClose(ctx context.Context, body io.ReadCloser) (val
 	return result, nil
 }
 
-func (s *Service) persistVerified(ctx context.Context, result validate.Result, key string, summary *domain.RunSummary) error {
-	_, err := s.repo.UpsertStoredObject(ctx, domain.StoredObject{SHA256: result.SHA256, MediaType: result.MediaType, ByteLength: result.ByteLength, ObjectKey: key, ScanStatus: "clean"})
-	if err != nil {
-		return err
-	}
-	if s.markObject(result.SHA256) {
-		summary.Verified++
-		summary.NewObjects++
-	} else {
-		summary.Deduplicated++
-	}
-	return nil
-}
-
-func (s *Service) createPublication(ctx context.Context, publication domain.Publication, summary *domain.RunSummary) error {
-	if _, err := s.repo.CreatePublication(ctx, publication); err != nil {
-		return err
-	}
-	summary.NewPublications++
-	return nil
-}
-
 func (s *Service) handleCandidateError(ctx context.Context, source domain.Source, candidate domain.Candidate, err error, summary *domain.RunSummary) bool {
 	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
@@ -189,7 +175,7 @@ func (s *Service) handleCandidateError(ctx context.Context, source domain.Source
 	var rejected validate.Rejected
 	if errors.As(err, &rejected) && rejected.SafeToQuarantine {
 		summary.Rejected++
-		key, quarantineErr := s.objects.PutQuarantine(ctx, rejected.SHA256, rejected.Bytes)
+		key, quarantineErr := s.objects.PutQuarantine(ctx, rejected)
 		if quarantineErr != nil {
 			return false
 		}
@@ -222,7 +208,7 @@ func (s *Service) handleCandidateError(ctx context.Context, source domain.Source
 		if errors.As(err, &rejected) {
 			summary.Rejected++
 			if rejected.SafeToQuarantine {
-				key, quarantineErr := s.objects.PutQuarantine(ctx, rejected.SHA256, rejected.Bytes)
+				key, quarantineErr := s.objects.PutQuarantine(ctx, rejected)
 				if quarantineErr != nil {
 					return false
 				}
@@ -280,23 +266,4 @@ func revisionFromCandidate(reportID string, candidate domain.Candidate, result c
 		}
 	}
 	return revision
-}
-
-func (s *Service) markObject(hash string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, exists := s.verifiedObjects[hash]
-	s.verifiedObjects[hash] = struct{}{}
-	return !exists
-}
-func (s *Service) seenPublication(key string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, exists := s.publications[key]
-	return exists
-}
-func (s *Service) rememberPublication(key string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.publications[key] = struct{}{}
 }
