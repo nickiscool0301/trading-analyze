@@ -1,0 +1,10 @@
+{
+  "data": [
+    {"symbol":"HPG","title":"Báo cáo tài chính hợp nhất quý 1 2025","publishedAt":"2025-03-31T10:00:00+07:00","attachmentUrl":"https://staticfile.hsx.vn/reports/hpg-q1-2025.pdf"},
+    {"stockSymbol":"HPG","subject":"BCTC riêng quý 2 2025","publishDate":"30/06/2025","fileUrl":"https://staticfile.hsx.vn/reports/hpg-q2-2025.pdf"},
+    {"code":"VIC","headline":"BCTC quý 1 2025","date":"2025-03-31","downloadUrl":"/reports/vic-q1.pdf"},
+    {"ticker":"HPG","name":"Annual report 2025","createdAt":"2025-08-01","url":"/reports/hpg-annual.pdf"},
+    {"ticker":"HPG","name":"BCTC quý 4 2024","createdAt":"2024-12-31","url":"/reports/hpg-q4-2024.pdf"}
+  ],
+  "meta": null
+}
