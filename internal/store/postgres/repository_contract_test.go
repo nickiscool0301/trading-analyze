@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"trading-analyze/internal/adapters"
 	"trading-analyze/internal/domain"
 	"trading-analyze/internal/store/postgres"
 )
@@ -52,15 +53,17 @@ func TestRepositoryPersistsRelatedRecordsAndNullableFields(t *testing.T) {
 		t.Fatalf("publication: %#v %v", publication, err)
 	}
 
-	run, err := repo.StartRun(ctx, domain.CollectionRun{SourceID: source.ID, WindowStart: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), WindowEnd: time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC), StartedAt: time.Now().UTC(), Status: domain.RunRunning})
+	run, err := repo.StartRun(ctx, source, domain.Issuer{ID: issuer.ID}, adapters.DateWindow{From: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), To: time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	finished := time.Now().UTC()
 	run.Status, run.FinishedAt, run.PageFingerprint = domain.RunSucceeded, &finished, "page"
 	run.Cursor = map[string]any{"next": 2}
-	run, err = repo.FinishRun(ctx, run)
-	if err != nil || run.Status != domain.RunSucceeded || run.IssuerID != "" {
+	if err = repo.FinishRun(ctx, run, run.Summary, nil); err != nil {
+		t.Fatalf("finish run: %v", err)
+	}
+	if run.Status != domain.RunSucceeded || run.IssuerID != issuer.ID {
 		t.Fatalf("finished run: %#v %v", run, err)
 	}
 

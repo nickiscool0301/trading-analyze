@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"trading-analyze/internal/adapters"
 	"trading-analyze/internal/domain"
 
 	"github.com/jackc/pgx/v5"
@@ -261,7 +262,12 @@ RETURNING id, source_id, document_id, landing_url, artifact_url, final_url, publ
 
 func summaryJSON(run domain.CollectionRun) ([]byte, error) { return jsonValue(run.Summary) }
 
-func (r *Repository) StartRun(ctx context.Context, run domain.CollectionRun) (domain.CollectionRun, error) {
+func (r *Repository) StartRun(ctx context.Context, source domain.Source, issuer domain.Issuer, window adapters.DateWindow) (domain.CollectionRun, error) {
+	run := domain.CollectionRun{SourceID: source.ID, IssuerID: issuer.ID, WindowStart: window.From, WindowEnd: window.To, Status: domain.RunRunning, StartedAt: time.Now().UTC()}
+	return r.startRun(ctx, run)
+}
+
+func (r *Repository) startRun(ctx context.Context, run domain.CollectionRun) (domain.CollectionRun, error) {
 	cursor, err := jsonValue(run.Cursor)
 	if err != nil {
 		return domain.CollectionRun{}, err
@@ -276,7 +282,21 @@ RETURNING id, source_id, COALESCE(issuer_id::text, ''), window_start, window_end
 	return scanRun(row)
 }
 
-func (r *Repository) FinishRun(ctx context.Context, run domain.CollectionRun) (domain.CollectionRun, error) {
+func (r *Repository) FinishRun(ctx context.Context, run domain.CollectionRun, summary domain.RunSummary, runErr error) error {
+	run.Summary = summary
+	run.Status = domain.RunSucceeded
+	if runErr != nil {
+		run.Status = domain.RunFailed
+	} else if summary.ReviewCases > 0 || summary.Rejected > 0 {
+		run.Status = domain.RunPartial
+	}
+	finished := time.Now().UTC()
+	run.FinishedAt = &finished
+	_, err := r.finishRun(ctx, run)
+	return err
+}
+
+func (r *Repository) finishRun(ctx context.Context, run domain.CollectionRun) (domain.CollectionRun, error) {
 	cursor, err := jsonValue(run.Cursor)
 	if err != nil {
 		return domain.CollectionRun{}, err
