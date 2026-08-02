@@ -193,6 +193,7 @@ func (c *Client) GetConditional(ctx context.Context, request Request) (Response,
 type responseError struct {
 	err        error
 	retryAfter string
+	statusCode int
 }
 
 func (e *responseError) Error() string { return e.err.Error() }
@@ -254,6 +255,7 @@ func (c *Client) doRequestHops(ctx context.Context, target *url.URL, headers htt
 		bodyErr := &responseError{
 			err:        newClassifiedError(classifyStatus(response.StatusCode), errors.New(http.StatusText(response.StatusCode))),
 			retryAfter: response.Headers.Get("Retry-After"),
+			statusCode: response.StatusCode,
 		}
 		_ = drainAndClose(response.Body)
 		return Response{}, bodyErr

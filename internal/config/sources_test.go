@@ -2,28 +2,125 @@ package config
 
 import (
 	"errors"
+	"os"
 	"reflect"
+	"sort"
 	"testing"
 
+	"gopkg.in/yaml.v3"
 	"trading-analyze/internal/domain"
 )
 
-func TestLoadPilotSources(t *testing.T) {
+func TestLoadVN30SourceMatrixExactlyMatchesBrief(t *testing.T) {
 	sources, err := LoadSources("../../configs/sources.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []domain.Source{
-		{ID: "hose-disclosures", OwnerKind: domain.SourceExchange, Name: "HOSE issuer disclosures", SeedURL: "https://www.hsx.vn/vi/quy-dinh-hose/cong-bo-thong-tin", AdapterKind: domain.AdapterHOSEDisclosures, Cadence: "daily", AllowedArtifactHosts: []string{"staticfile.hsx.vn"}, Enabled: true},
-		{ID: "ir-acb", Ticker: "ACB", OwnerKind: domain.SourceIssuerIR, Name: "ACB Investor Relations", SeedURL: "https://acb.com.vn/nha-dau-tu", AdapterKind: domain.AdapterBrowser, Cadence: "weekly", AllowedArtifactHosts: []string{"acb.com.vn"}, Enabled: true},
-		{ID: "ir-bsr", Ticker: "BSR", OwnerKind: domain.SourceIssuerIR, Name: "BSR Financial Statements", SeedURL: "https://bsr.com.vn/bao-cao-tai-chinh", AdapterKind: domain.AdapterHTML, Cadence: "weekly", AllowedArtifactHosts: []string{"bsr.com.vn"}, Enabled: true},
-		{ID: "ir-fpt", Ticker: "FPT", OwnerKind: domain.SourceIssuerIR, Name: "FPT Financial Reports", SeedURL: "https://fpt.com/en/ir/report?tab=3", AdapterKind: domain.AdapterBrowser, Cadence: "weekly", AllowedArtifactHosts: []string{"fpt.com"}, Enabled: true},
-		{ID: "ir-hpg", Ticker: "HPG", OwnerKind: domain.SourceIssuerIR, Name: "Hoa Phat Financial Statements", SeedURL: "https://www.hoaphat.com.vn/quan-he-co-dong/bao-cao-tai-chinh", AdapterKind: domain.AdapterHTML, Cadence: "weekly", AllowedArtifactHosts: []string{"hoaphat.com.vn", "www.hoaphat.com.vn"}, Enabled: true},
-		{ID: "ir-vic", Ticker: "VIC", OwnerKind: domain.SourceIssuerIR, Name: "Vingroup Financial Statements", SeedURL: "https://vingroup.net/en/investor-relations/financial-statement", AdapterKind: domain.AdapterBrowser, Cadence: "weekly", AllowedArtifactHosts: []string{"vingroup.net", "www.vingroup.net"}, Enabled: true},
+	if len(sources) != 32 {
+		t.Fatalf("got %d sources, want 31 IR plus 1 HOSE", len(sources))
 	}
-	if !reflect.DeepEqual(sources, want) {
-		t.Fatalf("sources = %#v, want %#v", sources, want)
+	wantTickers := []string{"ACB", "BID", "BSR", "CTG", "FPT", "GAS", "GVR", "HDB", "HPG", "LPB", "MBB", "MSN", "MWG", "PLX", "SAB", "SHB", "SSB", "SSI", "STB", "TCB", "TPB", "VCB", "VHM", "VIB", "VIC", "VJC", "VNM", "VPB", "VPL", "VRE"}
+	wantURLs := map[string]string{
+		"ACB": "https://acb.com.vn/nha-dau-tu", "BID": "https://bidv.com.vn/bidv/quan-he-nha-dau-tu/bao-cao-va-tai-lieu/baocaotaichinh/khac/name24", "BSR": "https://bsr.com.vn/bao-cao-tai-chinh", "CTG": "https://investor.vietinbank.vn/vi/periodicreports.aspx", "FPT": "https://fpt.com/en/ir/report?tab=3", "GAS": "https://www.pvgas.com.vn/quan-he-co-%C4%91ong", "GVR": "https://vrg.vn/en/investor-relations/financial-statements/", "HDB": "https://hdbank.com.vn/vi/investor/thong-tin-nhadau-tu/bao-cao-tai-chinh", "HPG": "https://www.hoaphat.com.vn/quan-he-co-dong/bao-cao-tai-chinh", "LPB": "https://lpbank.com.vn/nha-dau-tu/bao-cao", "MBB": "https://www.mbbank.com.vn/Investor/nha-", "MSN": "https://www.masangroup.com/vi/investor-relations/", "MWG": "https://mwg.vn/bao-cao", "PLX": "https://petrolimex.com.vn/bao-cao-nha-dau-tu.html", "SAB": "https://www.sabeco.com.vn/co-dong/bao-cao-tai-chinh/luu-tru", "SHB": "https://www.shb.com.vn/category/nha-dau-tu/bao-cao-tai-chinh/", "SSB": "https://www.seabank.com.vn/nha-dau-tu/bao-cao-tai-chinh", "SSI": "https://www.ssi.com.vn/en/investor-relation/financial-report", "STB": "https://www.sacombank.com.vn/trang-chu/nha-dau-tu/bao-cao.html", "TCB": "https://techcombank.com/en/investors/financial-information/financial-statements-vas", "TPB": "https://tpb.vn/nha-dau-tu/bao-cao-tai-chinh", "VCB": "https://vietcombank.com.vn/vi-VN/Nha-dau-tu", "VHM": "https://vinhomes.vn/en/bao-cao-tai-chinh", "VIB": "https://www.vib.com.vn/vn/nha-dau-tu/cong-bo-thong-tin", "VIC": "https://vingroup.net/en/investor-relations/financial-statement", "VNM": "https://www.vinamilk.com.vn/en/investor/reports/financial/", "VPB": "https://www.vpbank.com.vn/en/quan-he-nha-", "VPL": "https://vinpearl.com/en/bao-cao-tai-chinh", "VRE": "https://ir.vincom.com.vn/en/financial-statements-presentations/",
 	}
+	wantVJCURLs := map[string]string{
+		"ir-vjc-audited":   "https://ir.vietjetair.com/Home/Menu/bao-cao-tai-chinh-kiem-toan",
+		"ir-vjc-quarterly": "https://ir.vietjetair.com/Home/Menu/bao-cao-tai-chinh-quy",
+	}
+	counts := map[string]int{}
+	for _, source := range sources {
+		if source.OwnerKind == domain.SourceIssuerIR {
+			counts[source.Ticker]++
+			if source.Ticker != "VJC" && source.SeedURL != wantURLs[source.Ticker] {
+				t.Errorf("%s seed = %q, want %q", source.Ticker, source.SeedURL, wantURLs[source.Ticker])
+			}
+			if want, ok := wantVJCURLs[source.ID]; ok && source.SeedURL != want {
+				t.Errorf("%s seed = %q, want %q", source.ID, source.SeedURL, want)
+			}
+		}
+	}
+	if got := sortedKeys(counts); !equalStrings(got, wantTickers) {
+		t.Fatalf("issuer tickers = %v, want %v", got, wantTickers)
+	}
+	if counts["VJC"] != 2 {
+		t.Fatalf("VJC source count = %d, want 2", counts["VJC"])
+	}
+	for ticker, count := range counts {
+		if ticker != "VJC" && count != 1 {
+			t.Errorf("%s source count = %d, want 1", ticker, count)
+		}
+	}
+	if sources[0].OwnerKind != domain.SourceExchange || sources[0].ID != "hose-disclosures" {
+		t.Fatalf("missing HOSE source: %#v", sources[0])
+	}
+	if len(wantURLs) != 29 {
+		t.Fatalf("test matrix accidentally has %d non-VJC URLs", len(wantURLs))
+	}
+}
+
+func sortedKeys(values map[string]int) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func TestVN30RegistryEnabledIRTickersExactlyMatchDevelopmentSnapshot(t *testing.T) {
+	sources, err := LoadSources("../../configs/sources.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile("../../configs/universe/vn30-development.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot struct {
+		Members []struct {
+			Ticker string `yaml:"ticker"`
+		} `yaml:"members"`
+	}
+	if err := yaml.Unmarshal(body, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{}
+	for _, member := range snapshot.Members {
+		want[member.Ticker] = true
+	}
+	got := map[string]bool{}
+	for _, source := range sources {
+		if source.OwnerKind == domain.SourceIssuerIR && source.Enabled {
+			got[source.Ticker] = true
+		}
+	}
+	if len(got) == 0 {
+		t.Fatal("no enabled issuer IR sources")
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("enabled IR tickers = %v, snapshot = %v", sortedBoolKeys(got), sortedBoolKeys(want))
+	}
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func sortedBoolKeys(values map[string]bool) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func TestLoadSourcesRejectsNonFirstPartyHost(t *testing.T) {
@@ -57,10 +154,14 @@ func TestLoadSourcesRejectsStrictPolicyViolations(t *testing.T) {
 	}
 }
 
-func TestLoadSourcesRejectsDuplicateIssuerTickerAndTrailingDocument(t *testing.T) {
+func TestLoadSourcesAllowsDistinctIssuerSourcesButRejectsEquivalentRecords(t *testing.T) {
 	duplicate := []byte("sources:\n- id: a\n  ticker: HPG\n  owner_kind: issuer_ir\n  name: A\n  seed_url: https://hpg.vn/ir\n  adapter_kind: html\n  cadence: weekly\n  allowed_artifact_hosts: [hpg.vn]\n- id: b\n  ticker: hpg\n  owner_kind: issuer_ir\n  name: B\n  seed_url: https://other.vn/ir\n  adapter_kind: html\n  cadence: weekly\n  allowed_artifact_hosts: [other.vn]\n")
-	if _, err := decodeSources(duplicate); !errors.Is(err, ErrDuplicateTicker) {
-		t.Fatalf("duplicate ticker error = %v", err)
+	if _, err := decodeSources(duplicate); err != nil {
+		t.Fatalf("distinct ticker sources rejected: %v", err)
+	}
+	equivalent := []byte("sources:\n- id: a\n  ticker: HPG\n  owner_kind: issuer_ir\n  name: A\n  seed_url: https://hpg.vn/ir\n  adapter_kind: html\n  cadence: weekly\n  allowed_artifact_hosts: [hpg.vn]\n- id: b\n  ticker: hpg\n  owner_kind: issuer_ir\n  name: A\n  seed_url: https://hpg.vn/ir\n  adapter_kind: html\n  cadence: weekly\n  allowed_artifact_hosts: [hpg.vn]\n")
+	if _, err := decodeSources(equivalent); !errors.Is(err, ErrDuplicateSourceRecord) {
+		t.Fatalf("equivalent source error = %v", err)
 	}
 	trailing := append(duplicate[:0:0], []byte("sources: []\n---\nsources: []\n")...)
 	if _, err := decodeSources(trailing); !errors.Is(err, ErrMultipleDocuments) {

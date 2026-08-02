@@ -67,3 +67,10 @@ func TestTransientErrorIsTyped(t *testing.T) {
 		t.Fatalf("ClassOf(%v) = %q", err, ClassOf(err))
 	}
 }
+
+func TestStatusOfPreservesHTTPStatusOnClassifiedResponseError(t *testing.T) {
+	err := &responseError{err: newClassifiedError(ErrorAccessBlocked, errors.New("Forbidden")), statusCode: http.StatusForbidden}
+	if got, ok := StatusOf(err); !ok || got != http.StatusForbidden {
+		t.Fatalf("StatusOf(%v) = %d, %v; want 403, true", err, got, ok)
+	}
+}

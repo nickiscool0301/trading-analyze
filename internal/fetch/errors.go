@@ -63,3 +63,11 @@ func ClassOf(err error) ErrorClass {
 	}
 	return ""
 }
+
+func StatusOf(err error) (int, bool) {
+	var responseErr *responseError
+	if !errors.As(err, &responseErr) || responseErr.statusCode == 0 {
+		return 0, false
+	}
+	return responseErr.statusCode, true
+}

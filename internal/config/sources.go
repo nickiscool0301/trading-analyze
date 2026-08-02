@@ -17,14 +17,14 @@ import (
 )
 
 var (
-	ErrDisallowedSource  = errors.New("source is not first-party")
-	ErrDuplicateSourceID = errors.New("duplicate source id")
-	ErrDuplicateTicker   = errors.New("duplicate issuer ticker")
-	ErrUnknownAdapter    = errors.New("unknown source adapter")
-	ErrUnknownCadence    = errors.New("unknown source cadence")
-	ErrInvalidSourceURL  = errors.New("invalid source URL")
-	ErrInvalidSource     = errors.New("invalid source")
-	ErrMultipleDocuments = errors.New("source configuration must contain one YAML document")
+	ErrDisallowedSource      = errors.New("source is not first-party")
+	ErrDuplicateSourceID     = errors.New("duplicate source id")
+	ErrDuplicateSourceRecord = errors.New("duplicate equivalent source record")
+	ErrUnknownAdapter        = errors.New("unknown source adapter")
+	ErrUnknownCadence        = errors.New("unknown source cadence")
+	ErrInvalidSourceURL      = errors.New("invalid source URL")
+	ErrInvalidSource         = errors.New("invalid source")
+	ErrMultipleDocuments     = errors.New("source configuration must contain one YAML document")
 )
 
 type sourceFile struct {
@@ -70,7 +70,7 @@ func decodeSources(body []byte) ([]domain.Source, error) {
 
 	result := make([]domain.Source, 0, len(input.Sources))
 	seenIDs := make(map[string]struct{}, len(input.Sources))
-	seenTickers := make(map[string]struct{})
+	seenRecords := make(map[string]struct{}, len(input.Sources))
 	for _, raw := range input.Sources {
 		source, err := normalizeSource(raw)
 		if err != nil {
@@ -80,16 +80,22 @@ func decodeSources(body []byte) ([]domain.Source, error) {
 			return nil, fmt.Errorf("%w: %s", ErrDuplicateSourceID, source.ID)
 		}
 		seenIDs[source.ID] = struct{}{}
-		if source.OwnerKind == domain.SourceIssuerIR {
-			if _, exists := seenTickers[source.Ticker]; exists {
-				return nil, fmt.Errorf("%w: %s", ErrDuplicateTicker, source.Ticker)
-			}
-			seenTickers[source.Ticker] = struct{}{}
+		recordKey := sourceRecordKey(source)
+		if _, exists := seenRecords[recordKey]; exists {
+			return nil, fmt.Errorf("%w: %s", ErrDuplicateSourceRecord, source.ID)
 		}
+		seenRecords[recordKey] = struct{}{}
 		result = append(result, source)
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
 	return result, nil
+}
+
+func sourceRecordKey(source domain.Source) string {
+	return strings.Join([]string{
+		string(source.OwnerKind), source.Ticker, source.Name, source.SeedURL,
+		string(source.AdapterKind), source.Cadence, strings.Join(source.AllowedArtifactHosts, ","),
+	}, "\x00")
 }
 
 func normalizeSource(raw sourceInput) (domain.Source, error) {
