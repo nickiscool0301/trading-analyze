@@ -16,18 +16,35 @@ var (
 )
 
 type ReportEvidence struct {
-	Report       domain.FinancialReport
-	Revision     domain.ReportRevision
+	Report    domain.FinancialReport
+	Revision  domain.ReportRevision
+	Documents []DocumentEvidence
+	// These fields keep the in-memory port source-compatible with the first Task12 fixtures.
+	Document        domain.Document
+	Object          domain.StoredObject
+	Publications    []domain.Publication
+	SourceOwnerKind domain.SourceKind
+	SourceIssuerID  string
+}
+
+type DocumentEvidence struct {
 	Document     domain.Document
 	Object       domain.StoredObject
-	Publications []domain.Publication
+	Publications []PublicationEvidence
+}
+
+type PublicationEvidence struct {
+	Publication  domain.Publication
+	SourceKind   domain.SourceKind
+	SourceIssuer string
 }
 
 type SnapshotData struct {
-	Snapshot domain.UniverseSnapshot
-	Evidence []ReportEvidence
-	Reviews  []domain.ReviewCase
-	Gaps     []domain.CoverageGap
+	Snapshot   domain.UniverseSnapshot
+	Evidence   []ReportEvidence
+	Candidates []domain.Candidate
+	Reviews    []domain.ReviewCase
+	Gaps       []domain.CoverageGap
 }
 
 type Transition struct {
@@ -37,8 +54,7 @@ type Transition struct {
 }
 
 type Repository interface {
-	LoadCoverage(ctx context.Context, snapshotID string, asOf time.Time) (SnapshotData, error)
-	ApplyCoverage(ctx context.Context, transitions []Transition) error
+	ReconcileCoverage(ctx context.Context, snapshotID string, asOf time.Time, plan func(SnapshotData) (Summary, []Transition, error)) (Summary, error)
 }
 
 type Summary struct {
@@ -57,24 +73,27 @@ func (r *Reconciler) Reconcile(ctx context.Context, snapshotID string, asOf time
 	if err := ctx.Err(); err != nil {
 		return Summary{}, err
 	}
-	data, err := r.repo.LoadCoverage(ctx, snapshotID, asOf)
-	if err != nil {
-		return Summary{}, err
-	}
-	if !data.Snapshot.Canonical || data.Snapshot.ID != snapshotID {
-		return Summary{}, ErrSnapshotNotCanonical
+	asOf = NormalizeAsOf(asOf)
+	return r.repo.ReconcileCoverage(ctx, snapshotID, asOf, func(data SnapshotData) (Summary, []Transition, error) {
+		return reconcileSnapshot(ctx, data, asOf, completedYears)
+	})
+}
+
+func reconcileSnapshot(ctx context.Context, data SnapshotData, asOf time.Time, completedYears int) (Summary, []Transition, error) {
+	if !data.Snapshot.Canonical {
+		return Summary{}, nil, ErrSnapshotNotCanonical
 	}
 	transitions := make([]Transition, 0)
 	summary := Summary{GapsByReason: make(map[domain.GapReason]int)}
 	for _, issuer := range sortedMembers(data.Snapshot.Members) {
 		items, err := BuildExpectations(issuer, asOf, completedYears)
 		if err != nil {
-			return Summary{}, err
+			return Summary{}, nil, err
 		}
 		summary.Expectations += len(items)
 		for _, expectation := range items {
 			if err := ctx.Err(); err != nil {
-				return Summary{}, err
+				return Summary{}, nil, err
 			}
 			transition, verified := resolveExpectation(expectation, data)
 			transitions = append(transitions, transition)
@@ -89,10 +108,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, snapshotID string, asOf time
 			}
 		}
 	}
-	if err := r.repo.ApplyCoverage(ctx, transitions); err != nil {
-		return Summary{}, err
-	}
-	return summary, nil
+	return summary, transitions, nil
 }
 
 func resolveExpectation(expectation Expectation, data SnapshotData) (Transition, bool) {
@@ -108,21 +124,22 @@ func resolveExpectation(expectation Expectation, data SnapshotData) (Transition,
 			candidates = append(candidates, evidence)
 		}
 	}
-	if evidenceVerified(candidates, expectation.RequiredLanguage) {
+	selected, ok := latestActiveRevision(candidates)
+	if ok && evidenceVerified(selected, expectation.RequiredLanguage) {
 		return Transition{Expectation: expectation, Status: domain.GapResolved}, true
 	}
-	if reason, ok := reviewReason(expectation, data.Reviews, data.Gaps); ok {
+	if reason, ok := reviewReason(expectation, data.Reviews, data.Gaps, data.Candidates); ok {
 		return Transition{Expectation: expectation, Status: domain.GapOpen, Reason: reason}, false
 	}
-	if len(candidates) == 0 {
+	if !ok {
 		return Transition{Expectation: expectation, Status: domain.GapOpen, Reason: domain.GapMissingReport}, false
 	}
 	return Transition{Expectation: expectation, Status: domain.GapOpen, Reason: domain.GapMissingVietnameseDocument}, false
 }
 
-func evidenceVerified(candidates []ReportEvidence, required domain.Language) bool {
-	if required != domain.LanguageVietnamese && required != domain.LanguageBilingual {
-		return false
+func latestActiveRevision(candidates []ReportEvidence) (ReportEvidence, bool) {
+	if len(candidates) == 0 {
+		return ReportEvidence{}, false
 	}
 	superseded := make(map[string]struct{}, len(candidates))
 	for _, candidate := range candidates {
@@ -130,10 +147,19 @@ func evidenceVerified(candidates []ReportEvidence, required domain.Language) boo
 			superseded[candidate.Revision.SupersedesRevisionID] = struct{}{}
 		}
 	}
-	sort.SliceStable(candidates, func(i, j int) bool {
-		left, right := candidates[i].Revision.PublishedAt, candidates[j].Revision.PublishedAt
+	active := make([]ReportEvidence, 0, len(candidates))
+	for _, candidate := range candidates {
+		if _, ok := superseded[candidate.Revision.ID]; !ok {
+			active = append(active, candidate)
+		}
+	}
+	if len(active) == 0 {
+		return ReportEvidence{}, false
+	}
+	sort.SliceStable(active, func(i, j int) bool {
+		left, right := active[i].Revision.PublishedAt, active[j].Revision.PublishedAt
 		if left == nil && right == nil {
-			return candidates[i].Revision.ID > candidates[j].Revision.ID
+			return active[i].Revision.ID > active[j].Revision.ID
 		}
 		if left == nil {
 			return false
@@ -144,26 +170,60 @@ func evidenceVerified(candidates []ReportEvidence, required domain.Language) boo
 		if !left.Equal(*right) {
 			return left.After(*right)
 		}
-		return candidates[i].Revision.ID > candidates[j].Revision.ID
+		return active[i].Revision.ID > active[j].Revision.ID
 	})
-	for _, candidate := range candidates {
-		if _, isSuperseded := superseded[candidate.Revision.ID]; isSuperseded {
+	return active[0], true
+}
+
+func evidenceVerified(candidate ReportEvidence, required domain.Language) bool {
+	if required != domain.LanguageVietnamese && required != domain.LanguageBilingual {
+		return false
+	}
+	documents := candidate.Documents
+	if len(documents) == 0 && candidate.Document.ID != "" {
+		documents = []DocumentEvidence{{Document: candidate.Document, Object: candidate.Object, Publications: legacyPublications(candidate)}}
+	}
+	for _, document := range documents {
+		if document.Object.ScanStatus != "clean" || (document.Document.Language != domain.LanguageVietnamese && document.Document.Language != domain.LanguageBilingual) || document.Document.ReportRevisionID != candidate.Revision.ID || candidate.Revision.FinancialReportID != candidate.Report.ID {
 			continue
 		}
-		return candidate.Object.ScanStatus == "clean" && (candidate.Document.Language == domain.LanguageVietnamese || candidate.Document.Language == domain.LanguageBilingual) && candidate.Document.ReportRevisionID == candidate.Revision.ID && candidate.Revision.FinancialReportID == candidate.Report.ID && len(candidate.Publications) > 0
+		for _, publication := range document.Publications {
+			if validFirstPartyPublication(publication, candidate.Report.IssuerID) {
+				return true
+			}
+		}
 	}
 	return false
 }
 
-func reviewReason(expectation Expectation, reviews []domain.ReviewCase, gaps []domain.CoverageGap) (domain.GapReason, bool) {
+func legacyPublications(candidate ReportEvidence) []PublicationEvidence {
+	result := make([]PublicationEvidence, 0, len(candidate.Publications))
+	for _, publication := range candidate.Publications {
+		result = append(result, PublicationEvidence{Publication: publication, SourceKind: candidate.SourceOwnerKind, SourceIssuer: candidate.SourceIssuerID})
+	}
+	return result
+}
+
+func validFirstPartyPublication(publication PublicationEvidence, issuerID string) bool {
+	switch publication.SourceKind {
+	case domain.SourceIssuerIR:
+		return publication.SourceIssuer == issuerID
+	case domain.SourceExchange, domain.SourceRegulator, domain.SourceDepository:
+		return true
+	default:
+		return false
+	}
+}
+
+func reviewReason(expectation Expectation, reviews []domain.ReviewCase, gaps []domain.CoverageGap, candidates []domain.Candidate) (domain.GapReason, bool) {
 	precedence := map[domain.ReviewKind]int{domain.ReviewAccessBlocked: 1, domain.ReviewSourceDrift: 1, domain.ReviewInvalidDocument: 2, domain.ReviewAmbiguousClassification: 3, domain.ReviewRevisionConflict: 4, domain.ReviewCoverageGap: 5}
 	best := domain.ReviewCase{}
 	bestRank := 999
 	for _, review := range reviews {
-		if review.Status != domain.ReviewOpen || review.IssuerID != expectation.IssuerID {
+		if review.Status != domain.ReviewOpen || (review.IssuerID != "" && review.IssuerID != expectation.IssuerID) {
 			continue
 		}
-		if review.CoverageGapID != "" && !matchesReviewGap(review.CoverageGapID, expectation, gaps) {
+		if !reviewMatchesExpectation(review, expectation, gaps, candidates) {
 			continue
 		}
 		rank, ok := precedence[review.Kind]
@@ -185,8 +245,49 @@ func reviewReason(expectation Expectation, reviews []domain.ReviewCase, gaps []d
 	return "", false
 }
 
-// CoverageGapID is not enough to join before the gap exists; linked reviews are
-// therefore matched by explicit expectation details when available.
+func reviewMatchesExpectation(review domain.ReviewCase, expectation Expectation, gaps []domain.CoverageGap, candidates []domain.Candidate) bool {
+	if review.CoverageGapID != "" {
+		return matchesReviewGap(review.CoverageGapID, expectation, gaps)
+	}
+	if review.CandidateID != "" {
+		found := false
+		for _, candidate := range candidates {
+			if candidate.ID == review.CandidateID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return exactExpectationDetails(review.Details, expectation)
+}
+
+func exactExpectationDetails(details map[string]any, expectation Expectation) bool {
+	if details == nil {
+		return false
+	}
+	if nested, ok := details["expectation"]; ok {
+		nestedMap, valid := nested.(map[string]any)
+		if !valid {
+			return false
+		}
+		details = nestedMap
+	}
+	issuer, issuerOK := details["issuer_id"].(string)
+	periodEnd, endOK := details["fiscal_period_end"].(string)
+	period, periodOK := details["period_kind"].(string)
+	scope, scopeOK := details["scope"].(string)
+	assurance, assuranceOK := details["assurance"].(string)
+	if !issuerOK || !endOK || !periodOK || !scopeOK || !assuranceOK {
+		return false
+	}
+	parsedEnd, err := time.Parse("2006-01-02", periodEnd)
+	return err == nil && issuer == expectation.IssuerID && parsedEnd.Equal(expectation.FiscalPeriodEnd) && domain.PeriodKind(period) == expectation.PeriodKind && domain.ReportScope(scope) == expectation.Scope && domain.Assurance(assurance) == expectation.Assurance
+}
+
+// A CoverageGapID is accepted only after resolving it to the exact expectation.
 func matchesReviewGap(id string, expectation Expectation, gaps []domain.CoverageGap) bool {
 	for _, gap := range gaps {
 		if gap.ID == id {

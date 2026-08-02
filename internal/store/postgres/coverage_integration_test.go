@@ -49,7 +49,7 @@ func TestCoverageRepositoryLoadsEvidenceAndAppliesTransitions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.Snapshot.Members) != 1 || len(loaded.Evidence) != 1 || len(loaded.Evidence[0].Publications) != 1 {
+	if len(loaded.Snapshot.Members) != 1 || len(loaded.Evidence) != 1 || len(loaded.Evidence[0].Documents) != 1 || len(loaded.Evidence[0].Documents[0].Publications) != 1 {
 		t.Fatalf("loaded=%+v", loaded)
 	}
 	summary, err := coverage.New(repo).Reconcile(ctx, snapshot.ID, time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC), 1)

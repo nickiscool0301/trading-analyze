@@ -29,7 +29,7 @@ func BuildExpectations(issuer domain.Issuer, asOf time.Time, completedYears int)
 	if completedYears < 0 {
 		return nil, ErrInvalidCompletedYears
 	}
-	if issuer.ID == "" || issuer.FiscalYearEndMonth < time.January || issuer.FiscalYearEndMonth > time.December || issuer.FiscalYearEndDay < 1 || issuer.FiscalYearEndDay > 31 {
+	if issuer.ID == "" || issuer.FiscalYearEndMonth < time.January || issuer.FiscalYearEndMonth > time.December || issuer.FiscalYearEndDay < 1 || issuer.FiscalYearEndDay > daysInMonth(2000, issuer.FiscalYearEndMonth) {
 		return nil, ErrInvalidIssuerCalendar
 	}
 	scopes := append([]domain.ReportScope(nil), issuer.ExpectedScopes...)
@@ -47,7 +47,7 @@ func BuildExpectations(issuer domain.Issuer, asOf time.Time, completedYears int)
 		seen[scope] = struct{}{}
 	}
 	sort.Slice(scopes, func(i, j int) bool { return scopes[i] < scopes[j] })
-	asOf = dateOnly(asOf)
+	asOf = NormalizeAsOf(asOf)
 	currentEnd := nextFiscalEnd(issuer, asOf)
 	items := make([]Expectation, 0, completedYears*len(scopes)*5+4*len(scopes))
 	for i := completedYears; i >= 1; i-- {
@@ -119,7 +119,15 @@ func addMonthsEnd(value time.Time, months int) time.Time {
 	}
 	return monthEnd(target.Year(), target.Month(), day)
 }
-func dateOnly(value time.Time) time.Time {
-	y, m, d := value.Date()
+// NormalizeAsOf defines the reconciliation business calendar as UTC dates.
+// Callers may provide any location; the instant is converted to UTC before its date is taken.
+func NormalizeAsOf(value time.Time) time.Time {
+	y, m, d := value.UTC().Date()
 	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+}
+
+func dateOnly(value time.Time) time.Time { return NormalizeAsOf(value) }
+
+func daysInMonth(year int, month time.Month) int {
+	return time.Date(year, month+1, 0, 0, 0, 0, 0, time.UTC).Day()
 }

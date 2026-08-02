@@ -665,16 +665,27 @@ RETURNING id, issuer_id, fiscal_period_end, period_kind, scope, assurance, reaso
 }
 
 func (r *Repository) LoadCoverage(ctx context.Context, snapshotID string, asOf time.Time) (coverage.SnapshotData, error) {
+	return r.loadCoverage(ctx, r.pool, snapshotID, asOf)
+}
+
+type coverageQuerier interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
+func (r *Repository) loadCoverage(ctx context.Context, q coverageQuerier, snapshotID string, asOf time.Time) (coverage.SnapshotData, error) {
 	var out coverage.SnapshotData
 	var snapshot domain.UniverseSnapshot
-	if err := r.pool.QueryRow(ctx, `SELECT id, name, announced_at, effective_from, effective_to, evidence_url, evidence_sha256, evidence_object_key, canonical
-FROM universe_snapshots WHERE id=$1 AND canonical=true AND effective_from <= $2::date AND (effective_to IS NULL OR effective_to >= $2::date)`, snapshotID, asOf).Scan(&snapshot.ID, &snapshot.Name, &snapshot.AnnouncedAt, &snapshot.EffectiveFrom, &snapshot.EffectiveTo, &snapshot.EvidenceURL, &snapshot.EvidenceSHA256, &snapshot.EvidenceObjectKey, &snapshot.Canonical); err != nil {
+	asOf = coverage.NormalizeAsOf(asOf)
+	date := asOf.Format("2006-01-02")
+	if err := q.QueryRow(ctx, `SELECT id, name, announced_at, effective_from, effective_to, evidence_url, evidence_sha256, evidence_object_key, canonical
+FROM universe_snapshots WHERE id=$1 AND canonical=true AND effective_from <= $2 AND (effective_to IS NULL OR effective_to >= $2)`, snapshotID, date).Scan(&snapshot.ID, &snapshot.Name, &snapshot.AnnouncedAt, &snapshot.EffectiveFrom, &snapshot.EffectiveTo, &snapshot.EvidenceURL, &snapshot.EvidenceSHA256, &snapshot.EvidenceObjectKey, &snapshot.Canonical); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return out, coverage.ErrSnapshotNotCanonical
 		}
 		return out, fmt.Errorf("load canonical snapshot: %w", err)
 	}
-	rows, err := r.pool.Query(ctx, `SELECT i.id, i.legal_name, i.fiscal_year_end_month, i.fiscal_year_end_day, i.expected_scopes
+	rows, err := q.Query(ctx, `SELECT i.id, i.legal_name, i.fiscal_year_end_month, i.fiscal_year_end_day, i.expected_scopes
 FROM universe_memberships m JOIN issuers i ON i.id=m.issuer_id WHERE m.snapshot_id=$1 ORDER BY i.id`, snapshotID)
 	if err != nil {
 		return out, fmt.Errorf("load snapshot members: %w", err)
@@ -694,14 +705,14 @@ FROM universe_memberships m JOIN issuers i ON i.id=m.issuer_id WHERE m.snapshot_
 	rows.Close()
 	out.Snapshot = snapshot
 	for _, issuer := range snapshot.Members {
-		evidence, err := r.loadEvidence(ctx, issuer.ID)
+		evidence, err := r.loadEvidence(ctx, q, issuer.ID)
 		if err != nil {
 			return coverage.SnapshotData{}, err
 		}
 		out.Evidence = append(out.Evidence, evidence...)
 	}
-	reviewRows, err := r.pool.Query(ctx, `SELECT id, kind, status, COALESCE(source_id,''), COALESCE(issuer_id::text,''), COALESCE(candidate_id::text,''), COALESCE(coverage_gap_id::text,''), details, resolution, created_at, resolved_at
-FROM review_cases WHERE status='open' AND issuer_id = ANY($1::uuid[]) ORDER BY id`, issuerIDs(snapshot.Members))
+	reviewRows, err := q.Query(ctx, `SELECT id, kind, status, COALESCE(source_id,''), COALESCE(issuer_id::text,''), COALESCE(candidate_id::text,''), COALESCE(coverage_gap_id::text,''), details, resolution, created_at, resolved_at
+FROM review_cases WHERE status='open' AND (issuer_id = ANY($1::uuid[]) OR issuer_id IS NULL) ORDER BY id`, issuerIDs(snapshot.Members))
 	if err != nil {
 		return coverage.SnapshotData{}, fmt.Errorf("load open review cases: %w", err)
 	}
@@ -718,7 +729,7 @@ FROM review_cases WHERE status='open' AND issuer_id = ANY($1::uuid[]) ORDER BY i
 		return coverage.SnapshotData{}, err
 	}
 	reviewRows.Close()
-	gapRows, err := r.pool.Query(ctx, `SELECT id, issuer_id, fiscal_period_end, period_kind, scope, assurance, reason, status FROM coverage_gaps WHERE issuer_id = ANY($1::uuid[])`, issuerIDs(snapshot.Members))
+	gapRows, err := q.Query(ctx, `SELECT id, issuer_id, fiscal_period_end, period_kind, scope, assurance, reason, status FROM coverage_gaps WHERE issuer_id = ANY($1::uuid[])`, issuerIDs(snapshot.Members))
 	if err != nil {
 		return coverage.SnapshotData{}, fmt.Errorf("load coverage gaps: %w", err)
 	}
@@ -735,6 +746,23 @@ FROM review_cases WHERE status='open' AND issuer_id = ANY($1::uuid[]) ORDER BY i
 		return coverage.SnapshotData{}, err
 	}
 	gapRows.Close()
+	candidateRows, err := q.Query(ctx, `SELECT id, source_id, issuer_id, published_at, landing_url, artifact_url, original_title, original_category, metadata FROM publication_candidates WHERE issuer_id = ANY($1::uuid[]) ORDER BY id`, issuerIDs(snapshot.Members))
+	if err != nil {
+		return coverage.SnapshotData{}, fmt.Errorf("load publication candidates: %w", err)
+	}
+	for candidateRows.Next() {
+		candidate, scanErr := scanCandidate(candidateRows)
+		if scanErr != nil {
+			candidateRows.Close()
+			return coverage.SnapshotData{}, scanErr
+		}
+		out.Candidates = append(out.Candidates, candidate)
+	}
+	if err := candidateRows.Err(); err != nil {
+		candidateRows.Close()
+		return coverage.SnapshotData{}, err
+	}
+	candidateRows.Close()
 	return out, nil
 }
 
@@ -746,13 +774,14 @@ func issuerIDs(members []domain.Issuer) []string {
 	return ids
 }
 
-func (r *Repository) loadEvidence(ctx context.Context, issuerID string) ([]coverage.ReportEvidence, error) {
-	rows, err := r.pool.Query(ctx, `SELECT fr.id, fr.issuer_id, fr.fiscal_period_end, fr.period_kind, fr.report_type, fr.scope, fr.assurance,
+func (r *Repository) loadEvidence(ctx context.Context, q coverageQuerier, issuerID string) ([]coverage.ReportEvidence, error) {
+	rows, err := q.Query(ctx, `SELECT fr.id, fr.issuer_id, fr.fiscal_period_end, fr.period_kind, fr.report_type, fr.scope, fr.assurance,
 rr.id, rr.financial_report_id, rr.revision_kind, rr.published_at, COALESCE(rr.supersedes_revision_id::text,''),
 d.id, d.report_revision_id, d.object_sha256, d.language, so.sha256, so.media_type, so.byte_length, so.object_key, so.scan_status,
-p.id, p.source_id, p.document_id, p.landing_url, p.artifact_url, p.final_url, p.published_at, p.retrieved_at, p.original_title, p.original_category, p.response_headers
-FROM financial_reports fr JOIN report_revisions rr ON rr.financial_report_id=fr.id JOIN documents d ON d.report_revision_id=rr.id JOIN stored_objects so ON so.sha256=d.object_sha256
-LEFT JOIN (publications p JOIN sources s ON s.id=p.source_id AND s.owner_kind IN ('exchange','issuer_ir','regulator','depository')) ON p.document_id=d.id WHERE fr.issuer_id=$1 ORDER BY fr.id, rr.published_at DESC NULLS LAST, rr.id DESC`, issuerID)
+p.id, p.source_id, p.document_id, p.landing_url, p.artifact_url, p.final_url, p.published_at, p.retrieved_at, p.original_title, p.original_category, p.response_headers, s.owner_kind, COALESCE(s.issuer_id::text,'')
+FROM financial_reports fr JOIN report_revisions rr ON rr.financial_report_id=fr.id
+LEFT JOIN documents d ON d.report_revision_id=rr.id LEFT JOIN stored_objects so ON so.sha256=d.object_sha256
+LEFT JOIN (publications p JOIN sources s ON s.id=p.source_id AND s.owner_kind IN ('exchange','issuer_ir','regulator','depository')) ON p.document_id=d.id WHERE fr.issuer_id=$1 ORDER BY fr.id, rr.published_at DESC NULLS LAST, rr.id DESC, d.id, p.id`, issuerID)
 	if err != nil {
 		return nil, fmt.Errorf("load report evidence: %w", err)
 	}
@@ -760,27 +789,47 @@ LEFT JOIN (publications p JOIN sources s ON s.id=p.source_id AND s.owner_kind IN
 	byKey := map[string]*coverage.ReportEvidence{}
 	for rows.Next() {
 		var e coverage.ReportEvidence
+		var documentID, documentRevisionID, objectSHA, mediaType, objectKey, scanStatus, language *string
+		var byteLength *int64
 		var pID, pSource, pDoc, landing, artifact, finalURL, title, category *string
 		var pPublished, retrieved *time.Time
 		var rawHeaders []byte
-		if err := rows.Scan(&e.Report.ID, &e.Report.IssuerID, &e.Report.FiscalPeriodEnd, &e.Report.PeriodKind, &e.Report.ReportType, &e.Report.Scope, &e.Report.Assurance, &e.Revision.ID, &e.Revision.FinancialReportID, &e.Revision.RevisionKind, &e.Revision.PublishedAt, &e.Revision.SupersedesRevisionID, &e.Document.ID, &e.Document.ReportRevisionID, &e.Document.ObjectSHA256, &e.Document.Language, &e.Object.SHA256, &e.Object.MediaType, &e.Object.ByteLength, &e.Object.ObjectKey, &e.Object.ScanStatus, &pID, &pSource, &pDoc, &landing, &artifact, &finalURL, &pPublished, &retrieved, &title, &category, &rawHeaders); err != nil {
+		var sourceKind, sourceIssuer *string
+		if err := rows.Scan(&e.Report.ID, &e.Report.IssuerID, &e.Report.FiscalPeriodEnd, &e.Report.PeriodKind, &e.Report.ReportType, &e.Report.Scope, &e.Report.Assurance, &e.Revision.ID, &e.Revision.FinancialReportID, &e.Revision.RevisionKind, &e.Revision.PublishedAt, &e.Revision.SupersedesRevisionID, &documentID, &documentRevisionID, &objectSHA, &language, &mediaType, &byteLength, &objectKey, &scanStatus, &pID, &pSource, &pDoc, &landing, &artifact, &finalURL, &pPublished, &retrieved, &title, &category, &rawHeaders, &sourceKind, &sourceIssuer); err != nil {
 			return nil, err
 		}
-		key := e.Revision.ID + "|" + e.Document.ID
+		key := e.Revision.ID
 		stored, ok := byKey[key]
 		if !ok {
-			stored = &e
+			stored = &coverage.ReportEvidence{Report: e.Report, Revision: e.Revision}
 			byKey[key] = stored
 		}
-		if pID != nil {
-			var publication domain.Publication
-			publication.ID, publication.SourceID, publication.DocumentID, publication.LandingURL, publication.ArtifactURL, publication.FinalURL, publication.OriginalTitle, publication.OriginalCategory = *pID, *pSource, *pDoc, *landing, *artifact, *finalURL, *title, *category
-			publication.PublishedAt = pPublished
-			if retrieved != nil {
-				publication.RetrievedAt = *retrieved
+		if documentID != nil {
+			document := coverage.DocumentEvidence{Document: domain.Document{ID: *documentID, ReportRevisionID: *documentRevisionID, ObjectSHA256: *objectSHA, Language: domain.Language(*language)}, Object: domain.StoredObject{SHA256: *objectSHA, MediaType: *mediaType, ByteLength: *byteLength, ObjectKey: *objectKey, ScanStatus: *scanStatus}}
+			for _, existing := range stored.Documents {
+				if existing.Document.ID == document.Document.ID {
+					document = existing
+				}
 			}
-			_ = json.Unmarshal(rawHeaders, &publication.ResponseHeaders)
-			stored.Publications = append(stored.Publications, publication)
+			if pID != nil {
+				publication := domain.Publication{ID: *pID, SourceID: *pSource, DocumentID: *pDoc, LandingURL: *landing, ArtifactURL: *artifact, FinalURL: *finalURL, PublishedAt: pPublished, OriginalTitle: *title, OriginalCategory: *category}
+				if retrieved != nil {
+					publication.RetrievedAt = *retrieved
+				}
+				_ = json.Unmarshal(rawHeaders, &publication.ResponseHeaders)
+				document.Publications = append(document.Publications, coverage.PublicationEvidence{Publication: publication, SourceKind: domain.SourceKind(*sourceKind), SourceIssuer: nullableString(sourceIssuer)})
+			}
+			found := false
+			for i := range stored.Documents {
+				if stored.Documents[i].Document.ID == document.Document.ID {
+					stored.Documents[i] = document
+					found = true
+					break
+				}
+			}
+			if !found {
+				stored.Documents = append(stored.Documents, document)
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -799,17 +848,56 @@ func (r *Repository) ApplyCoverage(ctx context.Context, transitions []coverage.T
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err := applyCoverage(ctx, tx, transitions); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+type coverageExecutor interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+func applyCoverage(ctx context.Context, exec coverageExecutor, transitions []coverage.Transition) error {
 	for _, transition := range transitions {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO coverage_gaps (issuer_id, fiscal_period_end, period_kind, scope, assurance, reason, status) VALUES ($1,$2,$3,$4,$5,$6,$7)
+		_, err := exec.Exec(ctx, `INSERT INTO coverage_gaps (issuer_id, fiscal_period_end, period_kind, scope, assurance, reason, status) VALUES ($1,$2,$3,$4,$5,$6,$7)
 ON CONFLICT (issuer_id, fiscal_period_end, period_kind, scope, assurance) DO UPDATE SET reason=CASE WHEN coverage_gaps.status='resolved' AND coverage_gaps.reason='not_applicable' THEN coverage_gaps.reason ELSE EXCLUDED.reason END, status=CASE WHEN coverage_gaps.status='resolved' AND coverage_gaps.reason='not_applicable' THEN coverage_gaps.status ELSE EXCLUDED.status END`, transition.Expectation.IssuerID, transition.Expectation.FiscalPeriodEnd, transition.Expectation.PeriodKind, transition.Expectation.Scope, transition.Expectation.Assurance, transition.Reason, transition.Status)
 		if err != nil {
 			return fmt.Errorf("apply coverage transition: %w", err)
 		}
 	}
-	return tx.Commit(ctx)
+	return nil
+}
+
+func (r *Repository) ReconcileCoverage(ctx context.Context, snapshotID string, asOf time.Time, plan func(coverage.SnapshotData) (coverage.Summary, []coverage.Transition, error)) (coverage.Summary, error) {
+	asOf = coverage.NormalizeAsOf(asOf)
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return coverage.Summary{}, err
+	}
+	defer tx.Rollback(ctx)
+	date := asOf.Format("2006-01-02")
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1 || '|' || $2, 0))`, snapshotID, date); err != nil {
+		return coverage.Summary{}, fmt.Errorf("lock coverage reconciliation: %w", err)
+	}
+	data, err := r.loadCoverage(ctx, tx, snapshotID, asOf)
+	if err != nil {
+		return coverage.Summary{}, err
+	}
+	summary, transitions, err := plan(data)
+	if err != nil {
+		return coverage.Summary{}, err
+	}
+	if err := applyCoverage(ctx, tx, transitions); err != nil {
+		return coverage.Summary{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return coverage.Summary{}, err
+	}
+	return summary, nil
 }
 
 func (r *Repository) CreateReviewCase(ctx context.Context, review domain.ReviewCase) (domain.ReviewCase, error) {
@@ -848,6 +936,13 @@ func nullString(value string) any {
 		return nil
 	}
 	return value
+}
+
+func nullableString(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }
 func nullableTime(value time.Time) any {
 	if value.IsZero() {

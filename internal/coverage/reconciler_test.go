@@ -3,6 +3,7 @@ package coverage
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -49,6 +50,27 @@ func TestBuildExpectationsRejectsInvalidInput(t *testing.T) {
 	issuer.FiscalYearEndMonth = time.December
 	if _, err := BuildExpectations(issuer, time.Now(), -1); !errors.Is(err, ErrInvalidCompletedYears) {
 		t.Fatalf("got %v", err)
+	}
+	for _, invalidDay := range []int{31} {
+		issuer.FiscalYearEndMonth, issuer.FiscalYearEndDay = time.February, invalidDay
+		if _, err := BuildExpectations(issuer, time.Now(), 0); !errors.Is(err, ErrInvalidIssuerCalendar) {
+			t.Fatalf("February %d: got %v", invalidDay, err)
+		}
+		issuer.FiscalYearEndMonth = time.April
+		if _, err := BuildExpectations(issuer, time.Now(), 0); !errors.Is(err, ErrInvalidIssuerCalendar) {
+			t.Fatalf("April %d: got %v", invalidDay, err)
+		}
+	}
+	issuer.FiscalYearEndMonth, issuer.FiscalYearEndDay = time.February, 29
+	if _, err := BuildExpectations(issuer, time.Date(2025, 3, 1, 12, 0, 0, 0, time.UTC), 0); err != nil {
+		t.Fatalf("leap-compatible February 29: %v", err)
+	}
+}
+
+func TestNormalizeAsOfUsesUTCBusinessDate(t *testing.T) {
+	instant := time.Date(2026, 1, 1, 0, 30, 0, 0, time.FixedZone("ICT", 7*60*60))
+	if got := NormalizeAsOf(instant); !got.Equal(time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("got %s", got)
 	}
 }
 
@@ -115,6 +137,60 @@ func TestReconcileReviewPrecedenceIsDeterministic(t *testing.T) {
 	}
 }
 
+func TestReconcileSelectedRevisionChecksAnyDocumentAndRejectsCrossIssuerIssuerIR(t *testing.T) {
+	issuer := testIssuer()
+	end := time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC)
+	newRevision := ReportEvidence{Report: annual(issuer.ID, end), Revision: domain.ReportRevision{ID: "new", FinancialReportID: "report", RevisionKind: domain.RevisionReplacement, PublishedAt: ptr(time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)), SupersedesRevisionID: "old"}, Documents: []DocumentEvidence{
+		{Document: domain.Document{ID: "english", ReportRevisionID: "new", Language: domain.LanguageEnglish}, Object: domain.StoredObject{ScanStatus: "clean"}, Publications: []PublicationEvidence{{Publication: domain.Publication{ID: "english-pub"}, SourceKind: domain.SourceIssuerIR, SourceIssuer: issuer.ID}}},
+		{Document: domain.Document{ID: "cross-issuer", ReportRevisionID: "new", Language: domain.LanguageVietnamese}, Object: domain.StoredObject{ScanStatus: "clean"}, Publications: []PublicationEvidence{{Publication: domain.Publication{ID: "cross-pub"}, SourceKind: domain.SourceIssuerIR, SourceIssuer: "other-issuer"}}},
+		{Document: domain.Document{ID: "valid", ReportRevisionID: "new", Language: domain.LanguageBilingual}, Object: domain.StoredObject{ScanStatus: "clean"}, Publications: []PublicationEvidence{{Publication: domain.Publication{ID: "valid-pub"}, SourceKind: domain.SourceExchange}}},
+	}}
+	crossIssuerOnly := newRevision
+	crossIssuerOnly.Documents = newRevision.Documents[1:2]
+	if evidenceVerified(crossIssuerOnly, domain.LanguageVietnamese) {
+		t.Fatal("cross-issuer issuer IR publication verified the report")
+	}
+	repo := &memoryRepository{snapshot: domain.UniverseSnapshot{ID: "snapshot", Canonical: true, Members: []domain.Issuer{issuer}}, gaps: map[string]domain.CoverageGap{}, reports: []reportEvidence{newRevision}}
+	got, err := New(repo).Reconcile(context.Background(), "snapshot", time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Verified != 1 {
+		t.Fatalf("summary=%+v", got)
+	}
+}
+
+func TestReconcileReviewRequiresExactExpectationLink(t *testing.T) {
+	issuer := testIssuer()
+	end := time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC)
+	repo := &memoryRepository{snapshot: domain.UniverseSnapshot{ID: "snapshot", Canonical: true, Members: []domain.Issuer{issuer}}, gaps: map[string]domain.CoverageGap{}, reviews: []domain.ReviewCase{{ID: "blanket", IssuerID: issuer.ID, Kind: domain.ReviewAccessBlocked, Status: domain.ReviewOpen}, {ID: "exact", IssuerID: issuer.ID, Kind: domain.ReviewInvalidDocument, Status: domain.ReviewOpen, Details: map[string]any{"issuer_id": issuer.ID, "fiscal_period_end": end.Format("2006-01-02"), "period_kind": string(domain.PeriodAnnual), "scope": string(domain.ScopeConsolidated), "assurance": string(domain.AssuranceAudited)}}}}
+	got, err := New(repo).Reconcile(context.Background(), "snapshot", time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.GapsByReason[domain.GapInvalidDocument] != 1 || got.GapsByReason[domain.GapBlockedSource] != 0 {
+		t.Fatalf("summary=%+v", got)
+	}
+}
+
+func TestConcurrentReconcilesUseAtomicMemoryBoundary(t *testing.T) {
+	repo := &memoryRepository{snapshot: domain.UniverseSnapshot{ID: "snapshot", Canonical: true, Members: []domain.Issuer{testIssuer()}}, gaps: map[string]domain.CoverageGap{}}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := New(repo).Reconcile(context.Background(), "snapshot", time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC), 1); err != nil {
+				t.Errorf("reconcile: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if len(repo.gaps) != 5 {
+		t.Fatalf("gaps=%d, want 5", len(repo.gaps))
+	}
+}
+
 func testIssuer() domain.Issuer {
 	return domain.Issuer{ID: "issuer", FiscalYearEndMonth: time.December, FiscalYearEndDay: 31, ExpectedScopes: []domain.ReportScope{domain.ScopeConsolidated}}
 }
@@ -133,6 +209,7 @@ func containsExpectation(items []Expectation, end time.Time, period domain.Perio
 
 type reportEvidence = ReportEvidence
 type memoryRepository struct {
+	mu       sync.Mutex
 	snapshot domain.UniverseSnapshot
 	reports  []reportEvidence
 	reviews  []domain.ReviewCase
@@ -148,7 +225,28 @@ func (r *memoryRepository) LoadCoverage(ctx context.Context, id string, _ time.T
 	}
 	return SnapshotData{Snapshot: r.snapshot, Evidence: r.reports, Reviews: r.reviews, Gaps: mapsToGaps(r.gaps)}, nil
 }
+func (r *memoryRepository) ReconcileCoverage(ctx context.Context, id string, asOf time.Time, plan func(SnapshotData) (Summary, []Transition, error)) (Summary, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	data, err := r.LoadCoverage(ctx, id, asOf)
+	if err != nil {
+		return Summary{}, err
+	}
+	summary, transitions, err := plan(data)
+	if err != nil {
+		return Summary{}, err
+	}
+	if err := r.applyCoverageLocked(ctx, transitions); err != nil {
+		return Summary{}, err
+	}
+	return summary, nil
+}
 func (r *memoryRepository) ApplyCoverage(ctx context.Context, transitions []Transition) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.applyCoverageLocked(ctx, transitions)
+}
+func (r *memoryRepository) applyCoverageLocked(ctx context.Context, transitions []Transition) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
