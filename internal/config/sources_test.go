@@ -220,7 +220,7 @@ func TestLoadSourcesAllowsDistinctIssuerSourcesButRejectsEquivalentRecords(t *te
 }
 
 func TestSourceRecordKeyCanonicalizesEquivalentSeedURLsWithoutConflatingQueries(t *testing.T) {
-	base := domain.Source{OwnerKind: domain.SourceIssuerIR, Ticker: "HPG", Name: "HPG", SeedURL: "https://Example.com:443/a/../ir/?b=2&a=1#fragment", AdapterKind: domain.AdapterHTML, Cadence: "weekly", AllowedArtifactHosts: []string{"example.com"}}
+	base := domain.Source{OwnerKind: domain.SourceIssuerIR, Ticker: "HPG", Name: "HPG", SeedURL: "https://Example.com:443/ir/?b=2&a=1#fragment", AdapterKind: domain.AdapterHTML, Cadence: "weekly", AllowedArtifactHosts: []string{"example.com"}}
 	equivalent := base
 	equivalent.SeedURL = "https://example.com/ir?a=1&b=2"
 	if sourceRecordKey(base) != sourceRecordKey(equivalent) {
@@ -230,6 +230,20 @@ func TestSourceRecordKeyCanonicalizesEquivalentSeedURLsWithoutConflatingQueries(
 	differentQuery.SeedURL = "https://example.com/ir?a=1&b=3"
 	if sourceRecordKey(base) == sourceRecordKey(differentQuery) {
 		t.Fatal("meaningfully different query values were conflated")
+	}
+	root, rootEquivalent := base, base
+	root.SeedURL = "https://example.com"
+	rootEquivalent.SeedURL = "https://EXAMPLE.com:443/"
+	if sourceRecordKey(root) != sourceRecordKey(rootEquivalent) {
+		t.Fatal("equivalent root/default-port seed URLs produced different keys")
+	}
+	for _, paths := range [][2]string{{"/a%2Fb", "/a/b"}, {"/a/../b", "/b"}} {
+		left, right := base, base
+		left.SeedURL = "https://example.com" + paths[0]
+		right.SeedURL = "https://example.com" + paths[1]
+		if sourceRecordKey(left) == sourceRecordKey(right) {
+			t.Fatalf("distinct escaped/dot path spellings were conflated: %q and %q", paths[0], paths[1])
+		}
 	}
 }
 

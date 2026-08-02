@@ -3,7 +3,7 @@
 Live source checks run 2026-08-02 (Asia/Ho_Chi_Minh) with:
 `LIVE_SOURCES=1 go test ./internal/adapters -run TestLiveVN30Seeds -count=1 -v`
 
-The smoke test used the configured transparent crawler user agent, one source at a time, bounded page inspection, robots policy, configured retries, same-host/HTTPS-preserving redirects, a 45-second per-source context, and at most 1 MiB of response inspection. It did not fetch report artifacts in bulk or bypass access controls. Final URLs below omit query strings.
+The smoke test used the configured transparent crawler user agent, one source at a time, bounded page inspection, robots policy, configured retries, same first-party domain/HTTPS-preserving redirects, a 45-second per-source context, and at most 1 MiB of response inspection. It did not fetch report artifacts in bulk or bypass access controls. Final URLs below omit query strings.
 
 | Date | Source | Ticker | Adapter | HTTP | Final URL | Observed artifact host | Outcome |
 |---|---|---:|---|---:|---|---|---|

@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"path"
 	"sort"
 	"strings"
 
@@ -125,11 +124,16 @@ func canonicalSeedURL(raw string) (string, error) {
 		parsed.Host += ":" + port
 	}
 	parsed.Scheme = strings.ToLower(parsed.Scheme)
-	parsed.Path = path.Clean(parsed.Path)
-	if parsed.Path == "." || parsed.Path == "" {
+	escapedPath := normalizeEscapedPath(parsed.EscapedPath())
+	if escapedPath == "" {
+		escapedPath = "/"
 		parsed.Path = "/"
 	}
-	parsed.RawPath = ""
+	if safeTrailingSlashEquivalence(escapedPath) && escapedPath != "/" {
+		escapedPath = strings.TrimRight(escapedPath, "/")
+		parsed.Path = strings.TrimRight(parsed.Path, "/")
+	}
+	parsed.RawPath = escapedPath
 	values, err := url.ParseQuery(parsed.RawQuery)
 	if err != nil {
 		return "", err
@@ -138,6 +142,45 @@ func canonicalSeedURL(raw string) (string, error) {
 	parsed.Fragment = ""
 	parsed.ForceQuery = false
 	return parsed.String(), nil
+}
+
+func normalizeEscapedPath(escaped string) string {
+	var normalized strings.Builder
+	normalized.Grow(len(escaped))
+	for i := 0; i < len(escaped); i++ {
+		if escaped[i] == '%' && i+2 < len(escaped) && isHex(escaped[i+1]) && isHex(escaped[i+2]) {
+			normalized.WriteByte('%')
+			normalized.WriteByte(toUpperHex(escaped[i+1]))
+			normalized.WriteByte(toUpperHex(escaped[i+2]))
+			i += 2
+			continue
+		}
+		normalized.WriteByte(escaped[i])
+	}
+	return normalized.String()
+}
+
+func safeTrailingSlashEquivalence(escaped string) bool {
+	if strings.Contains(escaped, "%") {
+		return false
+	}
+	for _, segment := range strings.Split(escaped, "/") {
+		if segment == "." || segment == ".." {
+			return false
+		}
+	}
+	return strings.HasSuffix(escaped, "/")
+}
+
+func isHex(value byte) bool {
+	return value >= '0' && value <= '9' || value >= 'a' && value <= 'f' || value >= 'A' && value <= 'F'
+}
+
+func toUpperHex(value byte) byte {
+	if value >= 'a' && value <= 'f' {
+		return value - ('a' - 'A')
+	}
+	return value
 }
 
 func normalizeSource(raw sourceInput) (domain.Source, error) {
