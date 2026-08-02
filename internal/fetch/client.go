@@ -159,7 +159,7 @@ func (c *Client) GetConditional(ctx context.Context, request Request) (Response,
 		if errors.Is(err, errorsRobotsUnavailable) {
 			return Response{}, err
 		}
-		delay := c.backoff * time.Duration(1<<(attempt-1))
+		delay := exponentialBackoff(c.backoff, attempt)
 		if retryAfter, ok := retryAfterFromError(err, c.now()); ok && retryAfter > delay {
 			delay = retryAfter
 		}
@@ -195,13 +195,15 @@ func (c *Client) doRequest(ctx context.Context, target *url.URL, headers http.He
 }
 
 func (c *Client) doRequestHops(ctx context.Context, target *url.URL, headers http.Header, checkRobots bool) (Response, error) {
+	robotsHost := normalizeHost(target)
+	hopHeaders := headers
 	for redirects := 0; ; redirects++ {
 		if checkRobots {
 			if err := c.checkRobots(ctx, target); err != nil {
 				return Response{}, err
 			}
 		}
-		response, err := c.doRequestRaw(ctx, target, headers)
+		response, err := c.doRequestRaw(ctx, target, hopHeaders)
 		if err != nil {
 			return Response{}, err
 		}
@@ -218,6 +220,12 @@ func (c *Client) doRequestHops(ctx context.Context, target *url.URL, headers htt
 			_ = drainAndClose(response.Body)
 			if resolveErr != nil {
 				return Response{}, resolveErr
+			}
+			if !checkRobots && normalizeHost(next) != robotsHost {
+				return Response{}, ErrInvalidURL
+			}
+			if normalizeHost(next) != normalizeHost(target) {
+				hopHeaders = cloneHeadersWithoutConditionals(hopHeaders)
 			}
 			target = next
 			continue
@@ -307,7 +315,17 @@ func resolveRedirect(current *url.URL, location string) (*url.URL, error) {
 	if err != nil {
 		return nil, err
 	}
+	if current.Scheme == "https" && validated.Scheme != "https" {
+		return nil, ErrInvalidURL
+	}
 	return validated, nil
+}
+
+func cloneHeadersWithoutConditionals(headers http.Header) http.Header {
+	clone := headers.Clone()
+	clone.Del("If-None-Match")
+	clone.Del("If-Modified-Since")
+	return clone
 }
 
 type releaseBody struct {

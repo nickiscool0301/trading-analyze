@@ -92,6 +92,25 @@ func TestRobotsReadFailureIsCachedAsBlocked(t *testing.T) {
 }
 
 func TestRedirectedRobotsPolicyIsApplied(t *testing.T) {
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			http.Redirect(w, r, "/robots-target", http.StatusFound)
+			return
+		}
+		if r.URL.Path == "/robots-target" {
+			_, _ = io.WriteString(w, "User-agent: *\nDisallow: /\n")
+			return
+		}
+		t.Fatal("target request bypassed redirected robots policy")
+	}))
+	defer source.Close()
+	_, err := newTestClient(source.Client()).Get(context.Background(), source.URL+"/report")
+	if !errors.Is(err, ErrRobotsDisallowed) {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestCrossHostRobotsRedirectIsRejected(t *testing.T) {
 	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "User-agent: *\nDisallow: /\n")
 	}))
@@ -102,11 +121,11 @@ func TestRedirectedRobotsPolicyIsApplied(t *testing.T) {
 			http.Redirect(w, r, destinationURL+"/robots.txt", http.StatusFound)
 			return
 		}
-		t.Fatal("target request bypassed redirected robots policy")
+		t.Fatal("target request bypassed robots redirect policy")
 	}))
 	defer source.Close()
 	_, err := newTestClient(source.Client()).Get(context.Background(), source.URL+"/report")
-	if !errors.Is(err, ErrRobotsDisallowed) {
+	if !errors.Is(err, ErrInvalidURL) {
 		t.Fatalf("error = %v", err)
 	}
 }

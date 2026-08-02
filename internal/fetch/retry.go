@@ -8,6 +8,28 @@ import (
 	"time"
 )
 
+const maxBackoff = 30 * time.Second
+
+func exponentialBackoff(base time.Duration, attempt int) time.Duration {
+	if base <= 0 || attempt <= 0 {
+		return 0
+	}
+	if base >= maxBackoff {
+		return maxBackoff
+	}
+	delay := base
+	for i := 1; i < attempt; i++ {
+		if delay > maxBackoff/2 {
+			return maxBackoff
+		}
+		delay *= 2
+	}
+	if delay > maxBackoff {
+		return maxBackoff
+	}
+	return delay
+}
+
 func classifyStatus(code int) ErrorClass {
 	switch {
 	case code == http.StatusTooManyRequests || code >= 500:

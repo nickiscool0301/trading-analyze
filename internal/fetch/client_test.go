@@ -150,6 +150,19 @@ func TestClientPreservesFinalURLAcrossSameHostRedirect(t *testing.T) {
 	}
 }
 
+func TestClientRejectsHTTPSDowngradeRedirect(t *testing.T) {
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "insecure") }))
+	defer destination.Close()
+	source := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, destination.URL+"/report", http.StatusFound)
+	}))
+	defer source.Close()
+	_, err := newTestClient(source.Client(), WithRobotsDisabled()).Get(context.Background(), source.URL+"/start")
+	if !errors.Is(err, ErrInvalidURL) {
+		t.Fatalf("error = %v", err)
+	}
+}
+
 func TestClientChecksRobotsOnCrossHostRedirectDestination(t *testing.T) {
 	var destinationCalls atomic.Int32
 	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -177,6 +190,42 @@ func TestClientChecksRobotsOnCrossHostRedirectDestination(t *testing.T) {
 	}
 	if destinationCalls.Load() != 0 {
 		t.Fatalf("destination calls = %d", destinationCalls.Load())
+	}
+}
+
+func TestClientStripsConditionalHeadersOnCrossHostRedirect(t *testing.T) {
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("If-None-Match") != "" || r.Header.Get("If-Modified-Since") != "" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_, _ = io.WriteString(w, "fresh destination")
+	}))
+	defer destination.Close()
+	destinationURL := strings.Replace(destination.URL, "127.0.0.1", "localhost", 1)
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, destinationURL+"/report", http.StatusFound)
+	}))
+	defer source.Close()
+	response, err := newTestClient(source.Client(), WithRobotsDisabled()).GetConditional(context.Background(), Request{URL: source.URL + "/start", ETag: `"source"`, ModifiedSince: "Mon, 01 Jan 2024 00:00:00 GMT"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.NotModified {
+		t.Fatal("cross-host redirect incorrectly returned 304")
+	}
+	body, err := io.ReadAll(response.Body)
+	if err != nil || string(body) != "fresh destination" {
+		t.Fatalf("body = %q, err = %v", body, err)
+	}
+}
+
+func TestExponentialBackoffSaturatesExcessiveAttempts(t *testing.T) {
+	for _, attempt := range []int{1, 2, 63, 64, 1000000} {
+		if got := exponentialBackoff(time.Second, attempt); got != 30*time.Second && attempt >= 6 {
+			t.Fatalf("attempt %d backoff = %v", attempt, got)
+		}
 	}
 }
 
