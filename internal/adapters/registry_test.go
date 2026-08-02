@@ -13,7 +13,7 @@ type registryAdapter struct{}
 func (registryAdapter) Discover(context.Context, domain.Source, domain.Issuer, DateWindow) ([]domain.Candidate, error) {
 	return nil, nil
 }
-func (registryAdapter) Fetch(context.Context, domain.Candidate) (FetchedDocument, error) {
+func (registryAdapter) Fetch(context.Context, domain.Source, domain.Candidate) (FetchedDocument, error) {
 	return FetchedDocument{}, nil
 }
 

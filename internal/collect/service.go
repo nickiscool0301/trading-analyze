@@ -51,14 +51,22 @@ func (s *Service) RunForSnapshot(ctx context.Context, snapshot domain.UniverseSn
 	if err := ValidateIssuerSelection(issuer.Ticker, snapshot.Members); err != nil {
 		return domain.RunSummary{}, err
 	}
-	return s.RunWithOptions(ctx, source, issuer, window, options)
+	return s.RunWithSnapshot(ctx, snapshot, source, issuer, window, options)
 }
 
 // RunWithOptions records explicit development overrides in the durable run summary.
 func (s *Service) RunWithOptions(ctx context.Context, source domain.Source, issuer domain.Issuer, window adapters.DateWindow, options RunOptions) (summary domain.RunSummary, runErr error) {
+	return s.runWithSnapshot(ctx, domain.UniverseSnapshot{}, source, issuer, window, options)
+}
+
+func (s *Service) RunWithSnapshot(ctx context.Context, snapshot domain.UniverseSnapshot, source domain.Source, issuer domain.Issuer, window adapters.DateWindow, options RunOptions) (summary domain.RunSummary, runErr error) {
+	return s.runWithSnapshot(ctx, snapshot, source, issuer, window, options)
+}
+
+func (s *Service) runWithSnapshot(ctx context.Context, snapshot domain.UniverseSnapshot, source domain.Source, issuer domain.Issuer, window adapters.DateWindow, options RunOptions) (summary domain.RunSummary, runErr error) {
 	s.logger.Info("collection started", "source_id", source.ID, "issuer_id", issuer.ID)
 	summary.AllowNoncanonical = options.AllowNoncanonical
-	run, err := s.repo.StartRun(ctx, source, issuer, window)
+	run, err := s.repo.StartRun(ctx, snapshot, source, issuer, window)
 	if err != nil {
 		return summary, err
 	}
@@ -144,7 +152,7 @@ func (s *Service) collectCandidate(ctx context.Context, source domain.Source, is
 	if err != nil {
 		return err
 	}
-	fetched, err := adapter.Fetch(ctx, storedCandidate)
+	fetched, err := adapter.Fetch(ctx, source, storedCandidate)
 	if err != nil {
 		return err
 	}

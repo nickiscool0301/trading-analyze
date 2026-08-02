@@ -196,6 +196,10 @@ func (f *fakeRepository) SyncUniverse(_ context.Context, snapshot domain.Univers
 	return snapshot, nil
 }
 
+func (f *fakeRepository) UpsertStoredObject(context.Context, domain.StoredObject) (domain.StoredObject, error) {
+	return domain.StoredObject{}, nil
+}
+
 type trackingBody struct {
 	io.Reader
 	closed bool

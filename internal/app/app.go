@@ -35,6 +35,7 @@ const defaultStartupTimeout = 60 * time.Second
 
 type Operations interface {
 	Incremental(context.Context, bool) error
+	IncrementalExchange(context.Context, bool) error
 	IncrementalIssuerIR(context.Context, bool) error
 	Backfill(context.Context, int, bool) error
 	CollectIssuer(context.Context, string, time.Time, bool) error
@@ -302,7 +303,7 @@ func browserHealthFlags() []chromedp.ExecAllocatorOption {
 
 func SchedulerJobs(operations Operations) schedule.Jobs {
 	return schedule.Jobs{
-		DailyHOSE:       func(ctx context.Context) error { return operations.Incremental(ctx, false) },
+		DailyHOSE:       func(ctx context.Context) error { return operations.IncrementalExchange(ctx, false) },
 		WeeklyIssuerIR:  func(ctx context.Context) error { return operations.IncrementalIssuerIR(ctx, false) },
 		WeeklyReconcile: func(ctx context.Context) error { return operations.Reconcile(ctx) },
 	}

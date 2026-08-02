@@ -39,6 +39,7 @@ type ObjectStore interface {
 }
 type Repository interface {
 	SyncUniverse(context.Context, domain.UniverseSnapshot) (domain.UniverseSnapshot, error)
+	UpsertStoredObject(context.Context, domain.StoredObject) (domain.StoredObject, error)
 }
 
 type Service struct {
@@ -77,6 +78,9 @@ func (s *Service) Sync(ctx context.Context, input Input) (domain.UniverseSnapsho
 	}
 	if strings.TrimSpace(key) == "" {
 		return domain.UniverseSnapshot{}, errors.New("store verified evidence: empty object key")
+	}
+	if _, err := s.repo.UpsertStoredObject(ctx, domain.StoredObject{SHA256: verified.SHA256, MediaType: verified.MediaType, ByteLength: verified.ByteLength, ObjectKey: key, ScanStatus: "clean", Metadata: map[string]any{"kind": "universe_snapshot_evidence"}}); err != nil {
+		return domain.UniverseSnapshot{}, fmt.Errorf("persist verified evidence metadata: %w", err)
 	}
 	snapshot := domain.UniverseSnapshot{Name: input.Name, AnnouncedAt: input.AnnouncedAt, EffectiveFrom: input.EffectiveFrom, EffectiveTo: input.EffectiveTo, EvidenceURL: input.EvidenceURL, EvidenceSHA256: verified.SHA256, EvidenceObjectKey: key, Canonical: input.Canonical, Members: members}
 	stored, err := s.repo.SyncUniverse(ctx, snapshot)

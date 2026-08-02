@@ -169,11 +169,11 @@ func (a *DisclosureAdapter) Discover(ctx context.Context, source domain.Source, 
 	return items, nil
 }
 
-func (a *DisclosureAdapter) Fetch(ctx context.Context, candidate domain.Candidate) (adapters.FetchedDocument, error) {
+func (a *DisclosureAdapter) Fetch(ctx context.Context, source domain.Source, candidate domain.Candidate) (adapters.FetchedDocument, error) {
 	if a == nil || a.fetcher == nil {
 		return adapters.FetchedDocument{}, errors.New("nil fetcher")
 	}
-	response, err := a.fetcher.Get(ctx, candidate.ArtifactURL)
+	response, err := a.fetcher.Get(fetch.WithSourceHosts(ctx, source.SeedURL, source.AllowedArtifactHosts), candidate.ArtifactURL)
 	if err != nil {
 		return adapters.FetchedDocument{}, err
 	}

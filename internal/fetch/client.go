@@ -9,6 +9,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,6 +35,31 @@ type Request struct {
 type Option func(*Client)
 
 const maxDrainBytes = 64 << 10
+
+type allowedHostsKey struct{}
+
+func WithAllowedHosts(ctx context.Context, hosts []string) context.Context {
+	copyHosts := append([]string(nil), hosts...)
+	return context.WithValue(ctx, allowedHostsKey{}, copyHosts)
+}
+
+func WithSourceHosts(ctx context.Context, seedURL string, artifactHosts []string) context.Context {
+	hosts := append([]string(nil), artifactHosts...)
+	if seed, err := url.Parse(seedURL); err == nil && seed.Hostname() != "" {
+		hosts = append(hosts, seed.Hostname())
+	}
+	return WithAllowedHosts(ctx, hosts)
+}
+
+func allowedHosts(ctx context.Context) map[string]struct{} {
+	result := make(map[string]struct{})
+	if hosts, ok := ctx.Value(allowedHostsKey{}).([]string); ok {
+		for _, host := range hosts {
+			result[normalizeHostName(host)] = struct{}{}
+		}
+	}
+	return result
+}
 
 func WithHTTPClient(client *http.Client) Option {
 	return func(c *Client) {
@@ -212,8 +238,14 @@ func (c *Client) doRequest(ctx context.Context, target *url.URL, headers http.He
 
 func (c *Client) doRequestHops(ctx context.Context, target *url.URL, headers http.Header, checkRobots bool) (Response, error) {
 	robotsHost := normalizeHost(target)
+	policy := allowedHosts(ctx)
 	hopHeaders := headers
 	for redirects := 0; ; redirects++ {
+		if len(policy) > 0 {
+			if _, ok := policy[robotsHost]; !ok {
+				return Response{}, ErrInvalidURL
+			}
+		}
 		if checkRobots {
 			if err := c.checkRobots(ctx, target); err != nil {
 				return Response{}, err
@@ -244,6 +276,7 @@ func (c *Client) doRequestHops(ctx context.Context, target *url.URL, headers htt
 				hopHeaders = cloneHeadersWithoutConditionals(hopHeaders)
 			}
 			target = next
+			robotsHost = normalizeHost(target)
 			continue
 		}
 		if !checkRobots {
@@ -375,6 +408,10 @@ func validateURL(raw string) (*url.URL, error) {
 		return nil, ErrInvalidURL
 	}
 	return target, nil
+}
+
+func normalizeHostName(host string) string {
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 }
 
 func isTLSError(err error) bool {

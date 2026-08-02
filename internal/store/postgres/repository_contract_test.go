@@ -15,7 +15,7 @@ import (
 
 func TestRepositoryPersistsRelatedRecordsAndNullableFields(t *testing.T) {
 	ctx := context.Background()
-	repo := newTestRepository(t)
+	repo, db := newTestRepositoryAndPool(t)
 	issuer := repoIssuer(t, repo)
 	source, err := repo.UpsertSource(ctx, domain.Source{ID: "hose", IssuerID: issuer.ID, OwnerKind: domain.SourceExchange, Name: "HOSE", SeedURL: "https://hose.vn", AdapterKind: domain.AdapterHOSEDisclosures, Cadence: "daily", AllowedArtifactHosts: []string{"hose.vn"}, Enabled: true})
 	if err != nil {
@@ -55,7 +55,11 @@ func TestRepositoryPersistsRelatedRecordsAndNullableFields(t *testing.T) {
 		t.Fatalf("publication: %#v %v", publication, err)
 	}
 
-	run, err := repo.StartRun(ctx, source, domain.Issuer{ID: issuer.ID}, adapters.DateWindow{From: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), To: time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC)})
+	snapshot, snapshotErr := repo.CreateUniverseSnapshot(ctx, domain.UniverseSnapshot{Name: "Run Snapshot", AnnouncedAt: time.Date(2024, 12, 1, 0, 0, 0, 0, time.UTC), EffectiveFrom: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), EvidenceURL: "https://hose.vn/snapshot", EvidenceSHA256: "run-snapshot", EvidenceObjectKey: "run-snapshot-key", Members: []domain.Issuer{{ID: issuer.ID}}})
+	if snapshotErr != nil {
+		t.Fatal(snapshotErr)
+	}
+	run, err := repo.StartRun(ctx, snapshot, source, domain.Issuer{ID: issuer.ID}, adapters.DateWindow{From: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), To: time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,6 +71,16 @@ func TestRepositoryPersistsRelatedRecordsAndNullableFields(t *testing.T) {
 	}
 	if run.Status != domain.RunSucceeded || run.IssuerID != issuer.ID {
 		t.Fatalf("finished run: %#v %v", run, err)
+	}
+	var linkedSnapshot string
+	if err := db.QueryRow(ctx, "SELECT universe_snapshot_id::text FROM collection_runs WHERE id=$1", run.ID).Scan(&linkedSnapshot); err != nil {
+		t.Fatal(err)
+	}
+	if linkedSnapshot != snapshot.ID {
+		t.Fatalf("run snapshot = %q, want %q", linkedSnapshot, snapshot.ID)
+	}
+	if _, err := db.Exec(ctx, "UPDATE universe_snapshots SET evidence_sha256='mutated' WHERE id=$1", snapshot.ID); err == nil {
+		t.Fatal("used universe snapshot mutation succeeded")
 	}
 
 	gap, err := repo.UpsertCoverageGap(ctx, domain.CoverageGap{IssuerID: issuer.ID, FiscalPeriodEnd: time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC), PeriodKind: domain.PeriodAnnual, Scope: domain.ScopeSeparate, Assurance: domain.AssuranceAudited, Reason: domain.GapMissingReport, Status: domain.GapOpen})

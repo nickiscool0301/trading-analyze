@@ -17,11 +17,29 @@ func TestOperationsIncrementalRunsDueSourcesThroughCanonicalSnapshot(t *testing.
 	}
 	collector := &fakeCollector{}
 	service := NewOperations(OperationsDependencies{Repository: repo, Collector: collector, Clock: fixedClock{time.Date(2026, 8, 2, 0, 0, 0, 0, time.UTC)}})
-	if err := service.Incremental(context.Background(), false); err != nil {
+	if err := service.IncrementalExchange(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
 	if len(collector.runs) != 1 || collector.runs[0].SourceID != "hose" || collector.runs[0].IssuerID != "issuer-1" {
 		t.Fatalf("runs = %#v", collector.runs)
+	}
+}
+
+func TestOperationsIncrementalScopesDailyCollectionToExchangeSources(t *testing.T) {
+	repo := &fakeOperationsRepository{
+		snapshot: domain.UniverseSnapshot{ID: "snapshot-1", Canonical: true, Members: []domain.Issuer{{ID: "issuer-1", Ticker: "HPG"}}},
+		sources: []domain.Source{
+			{ID: "hose", OwnerKind: domain.SourceExchange, Cadence: "daily", Enabled: true},
+			{ID: "ir", OwnerKind: domain.SourceIssuerIR, Ticker: "HPG", Cadence: "weekly", Enabled: true},
+		},
+	}
+	collector := &fakeCollector{}
+	service := NewOperations(OperationsDependencies{Repository: repo, Collector: collector, Clock: fixedClock{time.Date(2026, 8, 2, 0, 0, 0, 0, time.UTC)}})
+	if err := service.IncrementalExchange(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if len(collector.runs) != 1 || collector.runs[0].SourceID != "hose" {
+		t.Fatalf("daily runs = %#v, want only exchange source", collector.runs)
 	}
 }
 
@@ -95,6 +113,9 @@ func (f *freshnessOperationsRepository) SourceFreshness(context.Context, time.Ti
 }
 
 func (f *fakeOperationsRepository) ActiveSnapshot(context.Context, time.Time) (domain.UniverseSnapshot, error) {
+	return f.snapshot, nil
+}
+func (f *fakeOperationsRepository) Snapshot(context.Context, string) (domain.UniverseSnapshot, error) {
 	return f.snapshot, nil
 }
 func (f *fakeOperationsRepository) DueSources(context.Context, time.Time) ([]domain.Source, error) {

@@ -300,7 +300,7 @@ func (a *fakeAdapter) Discover(context.Context, domain.Source, domain.Issuer, ad
 	}
 	return []domain.Candidate{{SourceID: "hose", IssuerID: "issuer", LandingURL: "https://hose.example/landing", ArtifactURL: "https://hose.example/report.pdf", OriginalTitle: "Consolidated annual financial statements 2025 audited"}}, nil
 }
-func (a *fakeAdapter) Fetch(context.Context, domain.Candidate) (adapters.FetchedDocument, error) {
+func (a *fakeAdapter) Fetch(context.Context, domain.Source, domain.Candidate) (adapters.FetchedDocument, error) {
 	if a.panicValue != nil {
 		panic(a.panicValue)
 	}
@@ -382,7 +382,7 @@ type fakeRepository struct {
 	lastReview                                                 domain.ReviewCase
 }
 
-func (r *fakeRepository) StartRun(context.Context, domain.Source, domain.Issuer, adapters.DateWindow) (domain.CollectionRun, error) {
+func (r *fakeRepository) StartRun(context.Context, domain.UniverseSnapshot, domain.Source, domain.Issuer, adapters.DateWindow) (domain.CollectionRun, error) {
 	return domain.CollectionRun{ID: "run", Status: domain.RunRunning}, nil
 }
 func (r *fakeRepository) UpsertCandidate(_ context.Context, candidate domain.Candidate) (domain.Candidate, error) {

@@ -10,6 +10,7 @@ import (
 
 	"trading-analyze/internal/adapters"
 	"trading-analyze/internal/domain"
+	"trading-analyze/internal/fetch"
 	"trading-analyze/internal/logging"
 )
 
@@ -58,6 +59,6 @@ func (a *BrowserAdapter) Discover(ctx context.Context, source domain.Source, iss
 	sum := sha256.Sum256([]byte(html))
 	return discoverLinks(source, issuer, window, html, hex.EncodeToString(sum[:]))
 }
-func (a *BrowserAdapter) Fetch(ctx context.Context, candidate domain.Candidate) (adapters.FetchedDocument, error) {
-	return fetchCandidate(ctx, a.fetcher, candidate)
+func (a *BrowserAdapter) Fetch(ctx context.Context, source domain.Source, candidate domain.Candidate) (adapters.FetchedDocument, error) {
+	return fetchCandidate(fetch.WithSourceHosts(ctx, source.SeedURL, source.AllowedArtifactHosts), a.fetcher, candidate)
 }

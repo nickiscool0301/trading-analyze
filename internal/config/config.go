@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 )
 
@@ -24,11 +25,16 @@ type Config struct {
 }
 
 func Load() (Config, error) {
+	useTLS, err := parseOptionalBool("MINIO_USE_TLS")
+	if err != nil {
+		return Config{}, err
+	}
 	cfg := Config{
 		DatabaseURL:        os.Getenv("DATABASE_URL"),
 		MinIOEndpoint:      os.Getenv("MINIO_ENDPOINT"),
 		MinIOAccessKey:     os.Getenv("MINIO_ACCESS_KEY"),
 		MinIOSecretKey:     os.Getenv("MINIO_SECRET_KEY"),
+		MinIOUseTLS:        useTLS,
 		ClamAVAddress:      os.Getenv("CLAMAV_ADDRESS"),
 		CrawlerContact:     os.Getenv("CRAWLER_CONTACT"),
 		PerHostRPS:         1,
@@ -64,4 +70,16 @@ func Load() (Config, error) {
 		}
 	}
 	return cfg, nil
+}
+
+func parseOptionalBool(name string) (bool, error) {
+	raw, ok := os.LookupEnv(name)
+	if !ok || raw == "" {
+		return false, nil
+	}
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s must be a boolean: %w", name, err)
+	}
+	return value, nil
 }

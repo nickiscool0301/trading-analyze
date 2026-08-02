@@ -95,6 +95,33 @@ func (r *Repository) ActiveSnapshot(ctx context.Context, asOf time.Time) (domain
 	return snapshot, rows.Err()
 }
 
+func (r *Repository) Snapshot(ctx context.Context, id string) (domain.UniverseSnapshot, error) {
+	var snapshot domain.UniverseSnapshot
+	if err := r.pool.QueryRow(ctx, `SELECT id, name, announced_at, effective_from, effective_to, evidence_url, evidence_sha256, evidence_object_key, canonical FROM universe_snapshots WHERE id=$1`, id).Scan(&snapshot.ID, &snapshot.Name, &snapshot.AnnouncedAt, &snapshot.EffectiveFrom, &snapshot.EffectiveTo, &snapshot.EvidenceURL, &snapshot.EvidenceSHA256, &snapshot.EvidenceObjectKey, &snapshot.Canonical); err != nil {
+		return snapshot, err
+	}
+	rows, err := r.pool.Query(ctx, `SELECT i.id, i.legal_name, i.fiscal_year_end_month, i.fiscal_year_end_day, i.expected_scopes, COALESCE(x.value, '') FROM universe_memberships m JOIN issuers i ON i.id=m.issuer_id LEFT JOIN LATERAL (SELECT value FROM issuer_identifiers WHERE issuer_id=i.id AND kind='ticker' ORDER BY valid_from DESC LIMIT 1) x ON true WHERE m.snapshot_id=$1 ORDER BY i.id`, id)
+	if err != nil {
+		return snapshot, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var issuer domain.Issuer
+		var month, day int16
+		var scopes []string
+		if err := rows.Scan(&issuer.ID, &issuer.LegalName, &month, &day, &scopes, &issuer.Ticker); err != nil {
+			return snapshot, err
+		}
+		issuer.FiscalYearEndMonth, issuer.FiscalYearEndDay = time.Month(month), int(day)
+		issuer.ExpectedScopes = make([]domain.ReportScope, len(scopes))
+		for i := range scopes {
+			issuer.ExpectedScopes[i] = domain.ReportScope(scopes[i])
+		}
+		snapshot.Members = append(snapshot.Members, issuer)
+	}
+	return snapshot, rows.Err()
+}
+
 func (r *Repository) DueSources(ctx context.Context, now time.Time) ([]domain.Source, error) {
 	rows, err := r.pool.Query(ctx, `SELECT s.id, COALESCE(s.issuer_id::text, ''), s.owner_kind, s.name, s.seed_url, s.adapter_kind, s.cadence, s.allowed_artifact_hosts, s.enabled, COALESCE(NULLIF(s.ticker_hint, ''), x.value, '') FROM sources s LEFT JOIN LATERAL (SELECT value FROM issuer_identifiers WHERE issuer_id=s.issuer_id AND kind='ticker' AND valid_from <= $1::date AND (valid_to IS NULL OR valid_to >= $1::date) ORDER BY valid_from DESC LIMIT 1) x ON true LEFT JOIN LATERAL (SELECT finished_at FROM collection_runs WHERE source_id=s.id AND status='succeeded' ORDER BY finished_at DESC LIMIT 1) last ON true WHERE s.enabled AND (s.owner_kind='exchange' OR last.finished_at IS NULL OR (s.owner_kind='issuer_ir' AND last.finished_at < $2 - interval '7 days')) ORDER BY s.id`, now.UTC().Format("2006-01-02"), now.UTC())
 	if err != nil {
@@ -288,7 +315,7 @@ func (r *Repository) RetryRun(ctx context.Context, id string) (domain.Collection
 }
 
 func (r *Repository) GetRun(ctx context.Context, id string) (domain.CollectionRun, error) {
-	row := r.pool.QueryRow(ctx, `SELECT id, source_id, COALESCE(issuer_id::text, ''), window_start, window_end, cursor, COALESCE(page_fingerprint, ''), status, summary, started_at, finished_at FROM collection_runs WHERE id=$1`, id)
+	row := r.pool.QueryRow(ctx, `SELECT id, universe_snapshot_id, source_id, COALESCE(issuer_id::text, ''), window_start, window_end, cursor, COALESCE(page_fingerprint, ''), status, summary, started_at, finished_at FROM collection_runs WHERE id=$1`, id)
 	return scanRun(row)
 }
 
@@ -321,7 +348,7 @@ func (r *Repository) ReconcileOrphansWithObjects(ctx context.Context, objects []
 	for i := range objects {
 		keys[i] = objects[i].Key
 	}
-	if err := r.pool.QueryRow(ctx, `SELECT count(*) FROM stored_objects WHERE NOT (object_key = ANY($1::text[]))`, keys).Scan(&out.MissingObjects); err != nil {
+	if err := r.pool.QueryRow(ctx, `SELECT count(*) FROM stored_objects WHERE NOT (object_key = ANY($1::text[])) AND COALESCE(metadata->>'kind', '') <> 'universe_snapshot_evidence' AND NOT EXISTS (SELECT 1 FROM universe_snapshots WHERE evidence_object_key=stored_objects.object_key)`, keys).Scan(&out.MissingObjects); err != nil {
 		return out, err
 	}
 	tx, err := r.pool.Begin(ctx)
@@ -349,6 +376,26 @@ func (r *Repository) ReconcileOrphansWithObjects(ctx context.Context, objects []
 		if verified.SHA256 == "" || verifiedObjectKey(verified.SHA256) != verified.Key || verified.Size <= 0 || verified.ActualSHA256 != verified.SHA256 || verified.ActualSize != verified.Size {
 			return out, fmt.Errorf("refuse to adopt verified object %q: invalid verified metadata", verified.Key)
 		}
+		var rawMetadata []byte
+		if err := tx.QueryRow(ctx, `SELECT metadata FROM stored_objects WHERE sha256=$1 OR object_key=$2`, verified.SHA256, verified.Key).Scan(&rawMetadata); err == nil {
+			var metadata map[string]any
+			if err := json.Unmarshal(rawMetadata, &metadata); err != nil {
+				return out, err
+			}
+			if metadata["kind"] == "universe_snapshot_evidence" {
+				continue
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return out, err
+		} else {
+			var evidence bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM universe_snapshots WHERE evidence_object_key=$1)`, verified.Key).Scan(&evidence); err != nil {
+				return out, err
+			}
+			if evidence {
+				continue
+			}
+		}
 		mediaType := verified.MediaType
 		if mediaType == "" {
 			mediaType = "application/octet-stream"
@@ -357,7 +404,7 @@ func (r *Repository) ReconcileOrphansWithObjects(ctx context.Context, objects []
 		var existing domain.StoredObject
 		err := tx.QueryRow(ctx, `SELECT sha256, media_type, byte_length, object_key, scan_status FROM stored_objects WHERE sha256=$1 OR object_key=$2`, stored.SHA256, stored.ObjectKey).Scan(&existing.SHA256, &existing.MediaType, &existing.ByteLength, &existing.ObjectKey, &existing.ScanStatus)
 		if errors.Is(err, pgx.ErrNoRows) {
-			if _, err := tx.Exec(ctx, `INSERT INTO stored_objects (sha256, media_type, byte_length, object_key, scan_status) VALUES ($1, $2, $3, $4, 'clean')`, stored.SHA256, stored.MediaType, stored.ByteLength, stored.ObjectKey); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO stored_objects (sha256, media_type, byte_length, object_key, scan_status, metadata) VALUES ($1, $2, $3, $4, 'clean', '{}'::jsonb)`, stored.SHA256, stored.MediaType, stored.ByteLength, stored.ObjectKey); err != nil {
 				return out, fmt.Errorf("adopt verified object %q: %w", stored.ObjectKey, err)
 			}
 			out.UnadoptedObjects++
@@ -372,7 +419,7 @@ func (r *Repository) ReconcileOrphansWithObjects(ctx context.Context, objects []
 		}
 		out.Reviews += int(rows.RowsAffected())
 	}
-	rows, err := tx.Exec(ctx, `INSERT INTO review_cases (kind, status, details) SELECT 'invalid_document', 'open', jsonb_build_object('object_key', o.object_key, 'reason', 'verified object is missing from object store') FROM stored_objects o WHERE NOT (o.object_key = ANY($1::text[])) AND NOT EXISTS (SELECT 1 FROM review_cases rc WHERE rc.kind='invalid_document' AND rc.status='open' AND rc.details->>'object_key'=o.object_key)`, keys)
+	rows, err := tx.Exec(ctx, `INSERT INTO review_cases (kind, status, details) SELECT 'invalid_document', 'open', jsonb_build_object('object_key', o.object_key, 'reason', 'verified object is missing from object store') FROM stored_objects o WHERE NOT (o.object_key = ANY($1::text[])) AND COALESCE(o.metadata->>'kind', '') <> 'universe_snapshot_evidence' AND NOT EXISTS (SELECT 1 FROM universe_snapshots WHERE evidence_object_key=o.object_key) AND NOT EXISTS (SELECT 1 FROM review_cases rc WHERE rc.kind='invalid_document' AND rc.status='open' AND rc.details->>'object_key'=o.object_key)`, keys)
 	if err != nil {
 		return out, err
 	}

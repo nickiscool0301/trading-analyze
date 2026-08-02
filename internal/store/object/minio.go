@@ -113,31 +113,22 @@ func (s *Store) Delete(ctx context.Context, bucket, key string) error {
 	return s.client.RemoveObject(ctx, bucket, key, minio.RemoveObjectOptions{})
 }
 
-// ListVerified is bounded so reconciliation cannot turn an object-store outage or
-// unexpectedly large bucket into an unbounded memory operation. It never deletes.
+// ListVerified traverses the complete verified bucket. The limit argument remains
+// for interface compatibility but is intentionally ignored: reconciliation must
+// never silently fall back to database-only counts.
 func (s *Store) ListVerified(ctx context.Context, limit int) ([]VerifiedObject, error) {
-	if limit <= 0 {
-		return nil, errors.New("verified object list limit must be positive")
-	}
 	if s.listObjects == nil {
 		return nil, errors.New("verified object listing is not configured")
 	}
-	listCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	listCtx := ctx
 	objects := s.listObjects(listCtx, s.verifiedBucket, minio.ListObjectsOptions{Prefix: "sha256/", Recursive: true})
-	result := make([]VerifiedObject, 0, limit)
+	result := make([]VerifiedObject, 0)
 	var listErr error
-	hitLimit := false
 	for item := range objects {
 		if item.Err != nil {
-			if !(hitLimit && errors.Is(item.Err, context.Canceled) && ctx.Err() == nil) {
-				if listErr == nil {
-					listErr = item.Err
-				}
+			if listErr == nil {
+				listErr = item.Err
 			}
-			continue
-		}
-		if hitLimit {
 			continue
 		}
 		verified := VerifiedObject{Key: item.Key, Size: item.Size}
@@ -146,10 +137,6 @@ func (s *Store) ListVerified(ctx context.Context, limit int) ([]VerifiedObject, 
 			if err != nil {
 				verified.ValidationErr = err.Error()
 				result = append(result, verified)
-				if len(result) == limit {
-					hitLimit = true
-					cancel()
-				}
 				continue
 			}
 			item = stat
@@ -181,10 +168,6 @@ func (s *Store) ListVerified(ctx context.Context, limit int) ([]VerifiedObject, 
 		}
 		verified.Valid = verified.ValidationErr == "" && verified.SHA256 != ""
 		result = append(result, verified)
-		if len(result) == limit {
-			hitLimit = true
-			cancel()
-		}
 	}
 	if listErr != nil {
 		return nil, listErr

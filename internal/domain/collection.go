@@ -79,17 +79,18 @@ type CandidatePersistResult struct {
 }
 
 type CollectionRun struct {
-	ID              string
-	SourceID        string
-	IssuerID        string
-	WindowStart     time.Time
-	WindowEnd       time.Time
-	Cursor          map[string]any
-	PageFingerprint string
-	Status          RunStatus
-	Summary         RunSummary
-	StartedAt       time.Time
-	FinishedAt      *time.Time
+	ID                 string
+	SourceID           string
+	IssuerID           string
+	UniverseSnapshotID string
+	WindowStart        time.Time
+	WindowEnd          time.Time
+	Cursor             map[string]any
+	PageFingerprint    string
+	Status             RunStatus
+	Summary            RunSummary
+	StartedAt          time.Time
+	FinishedAt         *time.Time
 }
 
 type CoverageGap struct {

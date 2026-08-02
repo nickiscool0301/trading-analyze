@@ -192,6 +192,7 @@ type fakeCLIOperations struct {
 }
 
 func (f *fakeCLIOperations) Incremental(context.Context, bool) error                      { return nil }
+func (f *fakeCLIOperations) IncrementalExchange(context.Context, bool) error              { return nil }
 func (f *fakeCLIOperations) IncrementalIssuerIR(context.Context, bool) error              { return nil }
 func (f *fakeCLIOperations) Backfill(context.Context, int, bool) error                    { return nil }
 func (f *fakeCLIOperations) CollectIssuer(context.Context, string, time.Time, bool) error { return nil }

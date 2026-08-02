@@ -27,6 +27,7 @@ func TestSchedulerJobsInvokeMatchingOperations(t *testing.T) {
 type jobOperations struct{ daily, issuer, reconcile int }
 
 func (o *jobOperations) Incremental(context.Context, bool) error                      { o.daily++; return nil }
+func (o *jobOperations) IncrementalExchange(context.Context, bool) error              { o.daily++; return nil }
 func (o *jobOperations) IncrementalIssuerIR(context.Context, bool) error              { o.issuer++; return nil }
 func (o *jobOperations) Backfill(context.Context, int, bool) error                    { return nil }
 func (o *jobOperations) CollectIssuer(context.Context, string, time.Time, bool) error { return nil }

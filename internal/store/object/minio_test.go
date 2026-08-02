@@ -8,6 +8,7 @@ import (
 	"errors"
 	"github.com/minio/minio-go/v7"
 	"io"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -53,6 +54,21 @@ func TestListVerifiedReturnsContentAddressAndMediaMetadata(t *testing.T) {
 	}
 	if len(objects) != 1 || !objects[0].Valid || objects[0].SHA256 != sha || objects[0].ActualSHA256 != sha || objects[0].Size != int64(len(payload)) || objects[0].MediaType != "application/pdf" {
 		t.Fatalf("verified metadata = %+v", objects)
+	}
+}
+
+func TestListVerifiedTraversesBeyondLegacyLimit(t *testing.T) {
+	store := &Store{verifiedBucket: "verified", listObjects: func(context.Context, string, minio.ListObjectsOptions) <-chan minio.ObjectInfo {
+		out := make(chan minio.ObjectInfo, 1001)
+		for i := 0; i < 1001; i++ {
+			out <- minio.ObjectInfo{Key: "object-" + strconv.Itoa(i), Size: 1}
+		}
+		close(out)
+		return out
+	}}
+	objects, err := store.ListVerified(context.Background(), 1000)
+	if err != nil || len(objects) != 1001 {
+		t.Fatalf("objects=%d err=%v, want complete traversal", len(objects), err)
 	}
 }
 
@@ -143,9 +159,16 @@ func TestStreamObjectCancellationErrorTakesPrecedenceOverCloseError(t *testing.T
 	}
 }
 
-func TestListVerifiedRejectsUnboundedRequest(t *testing.T) {
-	if _, err := (&Store{}).ListVerified(nil, 0); err == nil {
-		t.Fatal("accepted zero list limit")
+func TestListVerifiedAcceptsCompatibilityLimitWithoutTruncation(t *testing.T) {
+	store := &Store{verifiedBucket: "verified", listObjects: func(context.Context, string, minio.ListObjectsOptions) <-chan minio.ObjectInfo {
+		out := make(chan minio.ObjectInfo, 1)
+		out <- minio.ObjectInfo{Key: "one"}
+		close(out)
+		return out
+	}}
+	items, err := store.ListVerified(context.Background(), 0)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("items=%d err=%v", len(items), err)
 	}
 }
 
@@ -176,7 +199,7 @@ func TestListVerifiedCancelsAndDrainsProducerAtLimit(t *testing.T) {
 	}
 }
 
-func TestListVerifiedBoundsResultWhenEveryStatFails(t *testing.T) {
+func TestListVerifiedTraversesEveryObjectWhenEveryStatFails(t *testing.T) {
 	closed := make(chan struct{})
 	store := &Store{verifiedBucket: "verified", listObjects: func(ctx context.Context, _ string, _ minio.ListObjectsOptions) <-chan minio.ObjectInfo {
 		out := make(chan minio.ObjectInfo)
@@ -196,8 +219,8 @@ func TestListVerifiedBoundsResultWhenEveryStatFails(t *testing.T) {
 		return minio.ObjectInfo{}, errors.New("stat failed")
 	}}
 	items, err := store.ListVerified(context.Background(), 3)
-	if err != nil || len(items) != 3 {
-		t.Fatalf("items=%d err=%v, want three bounded entries", len(items), err)
+	if err != nil || len(items) != 100 {
+		t.Fatalf("items=%d err=%v, want every entry", len(items), err)
 	}
 	select {
 	case <-closed:
@@ -213,8 +236,6 @@ func TestListVerifiedIgnoresDerivedCancellationAfterLimit(t *testing.T) {
 			defer close(out)
 			out <- minio.ObjectInfo{Key: "one"}
 			out <- minio.ObjectInfo{Key: "two"}
-			<-ctx.Done()
-			out <- minio.ObjectInfo{Err: context.Canceled}
 		}()
 		return out
 	}}

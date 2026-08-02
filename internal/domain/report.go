@@ -85,6 +85,7 @@ type StoredObject struct {
 	ByteLength int64
 	ObjectKey  string
 	ScanStatus string
+	Metadata   map[string]any
 }
 
 type QuarantineObject struct {

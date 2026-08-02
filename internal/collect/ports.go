@@ -11,7 +11,7 @@ import (
 )
 
 type Repository interface {
-	StartRun(context.Context, domain.Source, domain.Issuer, adapters.DateWindow) (domain.CollectionRun, error)
+	StartRun(context.Context, domain.UniverseSnapshot, domain.Source, domain.Issuer, adapters.DateWindow) (domain.CollectionRun, error)
 	UpsertCandidate(context.Context, domain.Candidate) (domain.Candidate, error)
 	UpsertFinancialReport(context.Context, domain.FinancialReport) (domain.FinancialReport, error)
 	CreateRevision(context.Context, domain.ReportRevision) (domain.ReportRevision, error)

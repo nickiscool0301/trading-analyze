@@ -185,6 +185,18 @@ func TestClientPreservesFinalURLAcrossSameHostRedirect(t *testing.T) {
 	}
 }
 
+func TestSourcePolicyRejectsRedirectOutsideAllowedHosts(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://evil.example/report.pdf", http.StatusFound)
+	}))
+	defer server.Close()
+	client := newTestClient(server.Client(), WithRobotsDisabled())
+	ctx := WithAllowedHosts(context.Background(), []string{"127.0.0.1"})
+	if _, err := client.Get(ctx, server.URL+"/start"); !errors.Is(err, ErrInvalidURL) {
+		t.Fatalf("redirect error = %v, want source policy rejection", err)
+	}
+}
+
 func TestClientRejectsHTTPSDowngradeRedirect(t *testing.T) {
 	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "insecure") }))
 	defer destination.Close()

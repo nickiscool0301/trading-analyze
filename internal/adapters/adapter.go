@@ -36,5 +36,5 @@ type FetchedDocument struct {
 
 type SourceAdapter interface {
 	Discover(context.Context, domain.Source, domain.Issuer, DateWindow) ([]domain.Candidate, error)
-	Fetch(context.Context, domain.Candidate) (FetchedDocument, error)
+	Fetch(context.Context, domain.Source, domain.Candidate) (FetchedDocument, error)
 }

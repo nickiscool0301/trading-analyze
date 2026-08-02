@@ -14,6 +14,9 @@ type postgresOperationsRepository struct{ repo *postgres.Repository }
 func (r postgresOperationsRepository) ActiveSnapshot(ctx context.Context, asOf time.Time) (domain.UniverseSnapshot, error) {
 	return r.repo.ActiveSnapshot(ctx, asOf)
 }
+func (r postgresOperationsRepository) Snapshot(ctx context.Context, id string) (domain.UniverseSnapshot, error) {
+	return r.repo.Snapshot(ctx, id)
+}
 func (r postgresOperationsRepository) DueSources(ctx context.Context, now time.Time) ([]domain.Source, error) {
 	return r.repo.DueSources(ctx, now)
 }

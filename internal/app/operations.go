@@ -39,6 +39,7 @@ type SourceFreshnessRepository interface {
 
 type OperationsRepository interface {
 	ActiveSnapshot(context.Context, time.Time) (domain.UniverseSnapshot, error)
+	Snapshot(context.Context, string) (domain.UniverseSnapshot, error)
 	DueSources(context.Context, time.Time) ([]domain.Source, error)
 	AllSources(context.Context, time.Time) ([]domain.Source, error)
 	IssuerAt(context.Context, string, time.Time) (domain.Issuer, error)
@@ -98,6 +99,11 @@ func NewOperations(deps OperationsDependencies) *OperationsService {
 func (s *OperationsService) Incremental(ctx context.Context, allow bool) error {
 	s.logger.Info("incremental collection requested", "allow_noncanonical", allow)
 	return s.incremental(ctx, allow, "")
+}
+
+func (s *OperationsService) IncrementalExchange(ctx context.Context, allow bool) error {
+	s.logger.Info("exchange incremental collection requested", "allow_noncanonical", allow)
+	return s.incremental(ctx, allow, domain.SourceExchange)
 }
 
 func (s *OperationsService) IncrementalIssuerIR(ctx context.Context, allow bool) error {
@@ -251,7 +257,10 @@ func (s *OperationsService) Retry(ctx context.Context, id string) error {
 		return err
 	}
 	now := s.clock.Now()
-	snapshot, err := s.repo.ActiveSnapshot(ctx, now)
+	snapshot, err := s.repo.Snapshot(ctx, run.UniverseSnapshotID)
+	if run.UniverseSnapshotID == "" {
+		snapshot, err = s.repo.ActiveSnapshot(ctx, now)
+	}
 	if err != nil {
 		return err
 	}
@@ -306,11 +315,11 @@ func (s *OperationsService) Reconcile(ctx context.Context) error {
 		return err
 	}
 	if s.objects != nil {
-		objects, err := s.objects.ListVerified(ctx, 1000)
+		objects, err := s.objects.ListVerified(ctx, 0)
 		if err != nil {
 			return err
 		}
-		if safe, ok := s.repo.(SafeOrphanReconciler); ok && len(objects) < 1000 {
+		if safe, ok := s.repo.(SafeOrphanReconciler); ok {
 			_, err = safe.ReconcileOrphansWithObjects(ctx, objects)
 			return err
 		}

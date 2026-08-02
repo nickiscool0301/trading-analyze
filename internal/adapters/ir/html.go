@@ -60,7 +60,7 @@ func (a *HTMLAdapter) Discover(ctx context.Context, source domain.Source, issuer
 	if _, err := validateHTTPURL(source.SeedURL); err != nil {
 		return nil, err
 	}
-	response, err := a.fetcher.Get(ctx, source.SeedURL)
+	response, err := a.fetcher.Get(fetch.WithSourceHosts(ctx, source.SeedURL, source.AllowedArtifactHosts), source.SeedURL)
 	if err != nil {
 		return nil, err
 	}
@@ -76,8 +76,8 @@ func (a *HTMLAdapter) Discover(ctx context.Context, source domain.Source, issuer
 	return discoverLinks(source, issuer, window, string(body), hex.EncodeToString(sum[:]))
 }
 
-func (a *HTMLAdapter) Fetch(ctx context.Context, candidate domain.Candidate) (adapters.FetchedDocument, error) {
-	return fetchCandidate(ctx, a.fetcher, candidate)
+func (a *HTMLAdapter) Fetch(ctx context.Context, source domain.Source, candidate domain.Candidate) (adapters.FetchedDocument, error) {
+	return fetchCandidate(fetch.WithSourceHosts(ctx, source.SeedURL, source.AllowedArtifactHosts), a.fetcher, candidate)
 }
 
 func discoverLinks(source domain.Source, issuer domain.Issuer, window adapters.DateWindow, html, pageSHA string) ([]domain.Candidate, error) {

@@ -605,12 +605,20 @@ func (r *Repository) UpsertStoredObject(ctx context.Context, object domain.Store
 }
 
 func upsertStoredObjectTx(ctx context.Context, tx pgx.Tx, object domain.StoredObject) (domain.StoredObject, error) {
-	row := tx.QueryRow(ctx, `INSERT INTO stored_objects (sha256, media_type, byte_length, object_key, scan_status) VALUES ($1, $2, $3, $4, $5)
-ON CONFLICT (sha256) DO UPDATE SET media_type=EXCLUDED.media_type, byte_length=EXCLUDED.byte_length, object_key=EXCLUDED.object_key, scan_status=EXCLUDED.scan_status
-RETURNING sha256, media_type, byte_length, object_key, scan_status`, object.SHA256, object.MediaType, object.ByteLength, object.ObjectKey, object.ScanStatus)
+	metadata, err := jsonValue(object.Metadata)
+	if err != nil {
+		return domain.StoredObject{}, err
+	}
+	row := tx.QueryRow(ctx, `INSERT INTO stored_objects (sha256, media_type, byte_length, object_key, scan_status, metadata) VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (sha256) DO UPDATE SET media_type=EXCLUDED.media_type, byte_length=EXCLUDED.byte_length, object_key=EXCLUDED.object_key, scan_status=EXCLUDED.scan_status, metadata=EXCLUDED.metadata
+RETURNING sha256, media_type, byte_length, object_key, scan_status, metadata`, object.SHA256, object.MediaType, object.ByteLength, object.ObjectKey, object.ScanStatus, metadata)
 	var out domain.StoredObject
-	if err := row.Scan(&out.SHA256, &out.MediaType, &out.ByteLength, &out.ObjectKey, &out.ScanStatus); err != nil {
+	var rawMetadata []byte
+	if err := row.Scan(&out.SHA256, &out.MediaType, &out.ByteLength, &out.ObjectKey, &out.ScanStatus, &rawMetadata); err != nil {
 		return out, fmt.Errorf("upsert stored object: %w", err)
+	}
+	if err := json.Unmarshal(rawMetadata, &out.Metadata); err != nil {
+		return out, fmt.Errorf("decode stored object metadata: %w", err)
 	}
 	return out, nil
 }
@@ -736,12 +744,20 @@ func (r *Repository) PersistCandidate(ctx context.Context, record domain.Candida
 }
 
 func persistStoredObjectTx(ctx context.Context, tx pgx.Tx, object domain.StoredObject) (domain.StoredObject, error) {
-	if _, err := tx.Exec(ctx, `INSERT INTO stored_objects (sha256, media_type, byte_length, object_key, scan_status) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (sha256) DO NOTHING`, object.SHA256, object.MediaType, object.ByteLength, object.ObjectKey, object.ScanStatus); err != nil {
+	metadata, err := jsonValue(object.Metadata)
+	if err != nil {
+		return domain.StoredObject{}, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO stored_objects (sha256, media_type, byte_length, object_key, scan_status, metadata) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (sha256) DO NOTHING`, object.SHA256, object.MediaType, object.ByteLength, object.ObjectKey, object.ScanStatus, metadata); err != nil {
 		return domain.StoredObject{}, fmt.Errorf("persist stored object: %w", err)
 	}
 	var out domain.StoredObject
-	if err := tx.QueryRow(ctx, `SELECT sha256, media_type, byte_length, object_key, scan_status FROM stored_objects WHERE sha256=$1`, object.SHA256).Scan(&out.SHA256, &out.MediaType, &out.ByteLength, &out.ObjectKey, &out.ScanStatus); err != nil {
+	var rawMetadata []byte
+	if err := tx.QueryRow(ctx, `SELECT sha256, media_type, byte_length, object_key, scan_status, metadata FROM stored_objects WHERE sha256=$1`, object.SHA256).Scan(&out.SHA256, &out.MediaType, &out.ByteLength, &out.ObjectKey, &out.ScanStatus, &rawMetadata); err != nil {
 		return out, fmt.Errorf("read stored object: %w", err)
+	}
+	if err := json.Unmarshal(rawMetadata, &out.Metadata); err != nil {
+		return out, fmt.Errorf("decode stored object metadata: %w", err)
 	}
 	return out, nil
 }
@@ -841,8 +857,11 @@ func persistCandidateTx(ctx context.Context, tx pgx.Tx, record domain.CandidateR
 
 func summaryJSON(run domain.CollectionRun) ([]byte, error) { return jsonValue(run.Summary) }
 
-func (r *Repository) StartRun(ctx context.Context, source domain.Source, issuer domain.Issuer, window adapters.DateWindow) (domain.CollectionRun, error) {
-	run := domain.CollectionRun{SourceID: source.ID, IssuerID: issuer.ID, WindowStart: window.From, WindowEnd: window.To, Status: domain.RunRunning, StartedAt: time.Now().UTC()}
+func (r *Repository) StartRun(ctx context.Context, snapshot domain.UniverseSnapshot, source domain.Source, issuer domain.Issuer, window adapters.DateWindow) (domain.CollectionRun, error) {
+	if snapshot.ID == "" {
+		return domain.CollectionRun{}, errors.New("collection run requires universe snapshot")
+	}
+	run := domain.CollectionRun{UniverseSnapshotID: snapshot.ID, SourceID: source.ID, IssuerID: issuer.ID, WindowStart: window.From, WindowEnd: window.To, Status: domain.RunRunning, StartedAt: time.Now().UTC()}
 	return r.startRun(ctx, run)
 }
 
@@ -855,9 +874,9 @@ func (r *Repository) startRun(ctx context.Context, run domain.CollectionRun) (do
 	if err != nil {
 		return domain.CollectionRun{}, err
 	}
-	row := r.pool.QueryRow(ctx, `INSERT INTO collection_runs (id, source_id, issuer_id, window_start, window_end, cursor, page_fingerprint, status, summary, started_at, finished_at)
-VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11)
-RETURNING id, source_id, COALESCE(issuer_id::text, ''), window_start, window_end, cursor, COALESCE(page_fingerprint, ''), status, summary, started_at, finished_at`, uuidArg(run.ID), run.SourceID, uuidArg(run.IssuerID), run.WindowStart, run.WindowEnd, cursor, run.PageFingerprint, run.Status, summary, run.StartedAt, run.FinishedAt)
+	row := r.pool.QueryRow(ctx, `INSERT INTO collection_runs (id, universe_snapshot_id, source_id, issuer_id, window_start, window_end, cursor, page_fingerprint, status, summary, started_at, finished_at)
+VALUES (COALESCE($1::uuid, gen_random_uuid()), $2::uuid, $3, $4::uuid, $5, $6, $7, $8, $9, $10, $11, $12)
+RETURNING id, universe_snapshot_id, source_id, COALESCE(issuer_id::text, ''), window_start, window_end, cursor, COALESCE(page_fingerprint, ''), status, summary, started_at, finished_at`, uuidArg(run.ID), uuidArg(run.UniverseSnapshotID), run.SourceID, uuidArg(run.IssuerID), run.WindowStart, run.WindowEnd, cursor, run.PageFingerprint, run.Status, summary, run.StartedAt, run.FinishedAt)
 	return scanRun(row)
 }
 
@@ -886,14 +905,14 @@ func (r *Repository) finishRun(ctx context.Context, run domain.CollectionRun) (d
 	if err != nil {
 		return domain.CollectionRun{}, err
 	}
-	row := r.pool.QueryRow(ctx, `UPDATE collection_runs SET cursor=$2, page_fingerprint=$3, status=$4, summary=$5, finished_at=$6 WHERE id=$1 RETURNING id, source_id, COALESCE(issuer_id::text, ''), window_start, window_end, cursor, COALESCE(page_fingerprint, ''), status, summary, started_at, finished_at`, run.ID, cursor, run.PageFingerprint, run.Status, summary, run.FinishedAt)
+	row := r.pool.QueryRow(ctx, `UPDATE collection_runs SET cursor=$2, page_fingerprint=$3, status=$4, summary=$5, finished_at=$6 WHERE id=$1 RETURNING id, universe_snapshot_id, source_id, COALESCE(issuer_id::text, ''), window_start, window_end, cursor, COALESCE(page_fingerprint, ''), status, summary, started_at, finished_at`, run.ID, cursor, run.PageFingerprint, run.Status, summary, run.FinishedAt)
 	return scanRun(row)
 }
 
 func scanRun(row pgx.Row) (domain.CollectionRun, error) {
 	var out domain.CollectionRun
 	var cursor, summary []byte
-	if err := row.Scan(&out.ID, &out.SourceID, &out.IssuerID, &out.WindowStart, &out.WindowEnd, &cursor, &out.PageFingerprint, &out.Status, &summary, &out.StartedAt, &out.FinishedAt); err != nil {
+	if err := row.Scan(&out.ID, &out.UniverseSnapshotID, &out.SourceID, &out.IssuerID, &out.WindowStart, &out.WindowEnd, &cursor, &out.PageFingerprint, &out.Status, &summary, &out.StartedAt, &out.FinishedAt); err != nil {
 		return out, fmt.Errorf("scan collection run: %w", err)
 	}
 	if err := json.Unmarshal(cursor, &out.Cursor); err != nil {
