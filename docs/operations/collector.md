@@ -56,6 +56,7 @@ Back up PostgreSQL with `pg_dump` to an operator-controlled backup path, and bac
 Concrete development backup and restore commands:
 
 ```bash
+set -euo pipefail
 set -a; . ./.env; set +a
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "backups/postgres/$stamp" "backups/minio/$stamp"
@@ -71,10 +72,25 @@ mc mirror --overwrite "collector/$MINIO_QUARANTINE_BUCKET" "backups/minio/$stamp
   cd "backups/minio/$stamp/quarantine" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum
 ) > "backups/minio/$stamp/quarantine.SHA256SUMS"
 
-# Stop the scheduler process before restoring shared state. The restore must not
-# continue if the supervisor reports the service is still active.
-sudo systemctl stop trading-analyze-collector
-systemctl is-active --quiet trading-analyze-collector && { echo "scheduler is still active; refusing restore" >&2; exit 1; } || true
+# Stop the scheduler process before restoring shared state. Every supervisor
+# status/permission failure aborts the restore.
+unit_load_state=$(systemctl show trading-analyze-collector -p LoadState --value)
+if [[ "$unit_load_state" != "loaded" ]]; then
+  echo "scheduler unit LoadState is $unit_load_state, expected loaded" >&2
+  exit 1
+fi
+if ! sudo systemctl stop trading-analyze-collector; then
+  echo "failed to stop trading-analyze-collector" >&2
+  exit 1
+fi
+if ! active_state=$(systemctl show trading-analyze-collector -p ActiveState --value); then
+  echo "failed to query scheduler ActiveState" >&2
+  exit 1
+fi
+if [[ "$active_state" != "inactive" ]]; then
+  echo "scheduler ActiveState is $active_state, refusing restore" >&2
+  exit 1
+fi
 pg_restore --clean --if-exists --dbname="$DATABASE_URL" "backups/postgres/$stamp/collector.dump"
 sha256sum --check "backups/postgres/$stamp/SHA256SUMS"
 (cd "backups/minio/$stamp/verified" && sha256sum --check ../verified.SHA256SUMS)
@@ -84,6 +100,10 @@ mc mirror --overwrite "backups/minio/$stamp/quarantine" "collector/$MINIO_QUARAN
 go run ./cmd/collector reconcile
 go run ./cmd/collector status --json
 ```
+
+If a supervisor other than systemd owns the scheduler, replace this block with
+its equivalent confirmed-inactive gate. Do not restore while the scheduler
+state is unknown, failed, active, or otherwise unverifiable.
 
 ## Production Checklist
 

@@ -122,6 +122,22 @@ docker compose ps --format json
 Cannot connect to the Docker daemon at unix:///Users/nick/.docker/run/docker.sock. Is the docker daemon running?
 ```
 
+## Lifecycle Corrections Follow-up
+
+- Restore now runs under `set -euo pipefail`, requires systemd `LoadState=loaded`, requires `sudo systemctl stop` success, and requires `ActiveState=inactive` from `systemctl show` before any restore command. Unknown, failed, permission, supervisor, or status errors abort. Alternate supervisors must provide an equivalent confirmed-inactive gate.
+- `ListVerified` counts each object result before stat, including stat failures, never returns more than the configured limit, and cancels/drains the producer at the limit. Added many-stat-failure bounded-result and producer-cleanup coverage.
+- `streamObject` uses `sync.Once` for reader closure, joins the cancellation watcher before returning, preserves caller context error precedence, and has repeated cancellation stress coverage under race detection.
+
+Final Docker attempt remained unavailable:
+
+```text
+docker compose up -d --wait
+unable to get image 'clamav/clamav:1.4': Cannot connect to the Docker daemon at unix:///Users/nick/.docker/run/docker.sock. Is the docker daemon running?
+
+docker compose ps --format json
+Cannot connect to the Docker daemon at unix:///Users/nick/.docker/run/docker.sock. Is the docker daemon running?
+```
+
 Full-stack acceptance remains unclaimed.
 
 ## Final Corrections Follow-up

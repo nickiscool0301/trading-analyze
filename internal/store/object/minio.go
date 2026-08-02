@@ -10,6 +10,7 @@ import (
 	"io"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"trading-analyze/internal/config"
@@ -136,48 +137,53 @@ func (s *Store) ListVerified(ctx context.Context, limit int) ([]VerifiedObject, 
 			}
 			continue
 		}
-		if !hitLimit {
-			verified := VerifiedObject{Key: item.Key, Size: item.Size}
-			if s.statObject != nil {
-				stat, err := s.statObject(listCtx, s.verifiedBucket, item.Key, minio.StatObjectOptions{})
-				if err != nil {
-					verified.ValidationErr = err.Error()
-					result = append(result, verified)
-					continue
+		if hitLimit {
+			continue
+		}
+		verified := VerifiedObject{Key: item.Key, Size: item.Size}
+		if s.statObject != nil {
+			stat, err := s.statObject(listCtx, s.verifiedBucket, item.Key, minio.StatObjectOptions{})
+			if err != nil {
+				verified.ValidationErr = err.Error()
+				result = append(result, verified)
+				if len(result) == limit {
+					hitLimit = true
+					cancel()
 				}
-				item = stat
+				continue
 			}
-			sha := path.Base(item.Key)
-			if VerifiedKey(sha) != item.Key {
-				verified.ValidationErr = "verified object key is not content addressed"
-			} else {
-				verified.SHA256 = sha
-			}
-			mediaType := item.ContentType
-			if strings.TrimSpace(mediaType) == "" {
-				mediaType = "application/octet-stream"
-			}
-			verified.Size, verified.MediaType = item.Size, mediaType
-			if verified.ValidationErr == "" && s.getObject != nil {
-				actualSHA, actualSize, err := streamObject(listCtx, s.getObject, s.verifiedBucket, item.Key)
-				verified.ActualSHA256, verified.ActualSize = actualSHA, actualSize
-				if err != nil {
-					if listCtx.Err() != nil && ctx.Err() != nil {
-						return nil, ctx.Err()
-					}
-					verified.ValidationErr = err.Error()
-				} else if actualSHA != verified.SHA256 || actualSize != verified.Size {
-					verified.ValidationErr = "verified object content does not match key or stat size"
+			item = stat
+		}
+		sha := path.Base(item.Key)
+		if VerifiedKey(sha) != item.Key {
+			verified.ValidationErr = "verified object key is not content addressed"
+		} else {
+			verified.SHA256 = sha
+		}
+		mediaType := item.ContentType
+		if strings.TrimSpace(mediaType) == "" {
+			mediaType = "application/octet-stream"
+		}
+		verified.Size, verified.MediaType = item.Size, mediaType
+		if verified.ValidationErr == "" && s.getObject != nil {
+			actualSHA, actualSize, err := streamObject(listCtx, s.getObject, s.verifiedBucket, item.Key)
+			verified.ActualSHA256, verified.ActualSize = actualSHA, actualSize
+			if err != nil {
+				if listCtx.Err() != nil && ctx.Err() != nil {
+					return nil, ctx.Err()
 				}
-			} else if verified.ValidationErr == "" {
-				verified.ValidationErr = "verified object byte stream is not configured"
+				verified.ValidationErr = err.Error()
+			} else if actualSHA != verified.SHA256 || actualSize != verified.Size {
+				verified.ValidationErr = "verified object content does not match key or stat size"
 			}
-			verified.Valid = verified.ValidationErr == "" && verified.SHA256 != ""
-			result = append(result, verified)
-			if len(result) == limit {
-				hitLimit = true
-				cancel()
-			}
+		} else if verified.ValidationErr == "" {
+			verified.ValidationErr = "verified object byte stream is not configured"
+		}
+		verified.Valid = verified.ValidationErr == "" && verified.SHA256 != ""
+		result = append(result, verified)
+		if len(result) == limit {
+			hitLimit = true
+			cancel()
 		}
 	}
 	if listErr != nil {
@@ -194,23 +200,28 @@ func streamObject(ctx context.Context, open func(context.Context, string, string
 	if err != nil {
 		return "", 0, err
 	}
+	var closeOnce sync.Once
+	closeBody := func() { closeOnce.Do(func() { _ = body.Close() }) }
 	done := make(chan struct{})
+	watcherDone := make(chan struct{})
 	go func() {
+		defer close(watcherDone)
 		select {
 		case <-ctx.Done():
-			_ = body.Close()
+			closeBody()
 		case <-done:
 		}
 	}()
 	hasher := sha256.New()
 	size, copyErr := io.Copy(hasher, body)
-	closeErr := body.Close()
+	closeBody()
 	close(done)
+	<-watcherDone
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", size, ctxErr
+	}
 	if copyErr != nil {
 		return "", size, copyErr
-	}
-	if closeErr != nil {
-		return "", size, closeErr
 	}
 	return hex.EncodeToString(hasher.Sum(nil)), size, nil
 }

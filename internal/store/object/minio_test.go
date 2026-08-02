@@ -9,6 +9,7 @@ import (
 	"github.com/minio/minio-go/v7"
 	"io"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -61,8 +62,9 @@ func TestListVerifiedReportsContentMismatchWithoutAdopting(t *testing.T) {
 }
 
 type blockingReadCloser struct {
-	closed chan struct{}
-	once   sync.Once
+	closed     chan struct{}
+	once       sync.Once
+	closeCalls int32
 }
 
 func (r *blockingReadCloser) Read([]byte) (int, error) {
@@ -71,30 +73,34 @@ func (r *blockingReadCloser) Read([]byte) (int, error) {
 }
 
 func (r *blockingReadCloser) Close() error {
+	atomic.AddInt32(&r.closeCalls, 1)
 	r.once.Do(func() { close(r.closed) })
 	return nil
 }
 
 func TestStreamObjectCancellationClosesReader(t *testing.T) {
-	reader := &blockingReadCloser{closed: make(chan struct{})}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		_, _, _ = streamObject(ctx, func(context.Context, string, string, minio.GetObjectOptions) (io.ReadCloser, error) {
-			return reader, nil
-		}, "verified", "key")
-		close(done)
-	}()
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("stream did not stop after cancellation")
-	}
-	select {
-	case <-reader.closed:
-	case <-time.After(time.Second):
-		t.Fatal("reader was not closed after cancellation")
+	for i := 0; i < 100; i++ {
+		reader := &blockingReadCloser{closed: make(chan struct{})}
+		ctx, cancel := context.WithCancel(context.Background())
+		started := make(chan struct{})
+		done := make(chan struct{})
+		go func() {
+			_, _, _ = streamObject(ctx, func(context.Context, string, string, minio.GetObjectOptions) (io.ReadCloser, error) {
+				close(started)
+				return reader, nil
+			}, "verified", "key")
+			close(done)
+		}()
+		<-started
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("stream did not stop after cancellation")
+		}
+		if atomic.LoadInt32(&reader.closeCalls) != 1 {
+			t.Fatalf("reader close calls = %d, want one", reader.closeCalls)
+		}
 	}
 }
 
@@ -128,6 +134,36 @@ func TestListVerifiedCancelsAndDrainsProducerAtLimit(t *testing.T) {
 	case <-closed:
 	case <-time.After(time.Second):
 		t.Fatal("producer was not drained")
+	}
+}
+
+func TestListVerifiedBoundsResultWhenEveryStatFails(t *testing.T) {
+	closed := make(chan struct{})
+	store := &Store{verifiedBucket: "verified", listObjects: func(ctx context.Context, _ string, _ minio.ListObjectsOptions) <-chan minio.ObjectInfo {
+		out := make(chan minio.ObjectInfo)
+		go func() {
+			defer close(out)
+			defer close(closed)
+			for i := 0; i < 100; i++ {
+				select {
+				case out <- minio.ObjectInfo{Key: "sha256/failure"}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+		return out
+	}, statObject: func(context.Context, string, string, minio.StatObjectOptions) (minio.ObjectInfo, error) {
+		return minio.ObjectInfo{}, errors.New("stat failed")
+	}}
+	items, err := store.ListVerified(context.Background(), 3)
+	if err != nil || len(items) != 3 {
+		t.Fatalf("items=%d err=%v, want three bounded entries", len(items), err)
+	}
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("producer was not drained after stat failures reached limit")
 	}
 }
 
