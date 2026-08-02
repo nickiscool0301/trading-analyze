@@ -35,8 +35,9 @@ func TestUniverseSyncRejectsMultipleMatchingIssuerIDs(t *testing.T) {
 	repo, db := newTestRepositoryAndPool(t)
 	first := repoIssuer(t, repo)
 	second := repoIssuer(t, repo)
-	date := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	if _, err := db.Exec(context.Background(), `INSERT INTO issuer_identifiers (issuer_id, kind, value, valid_from) VALUES ($1, 'ticker', 'DUP', $3), ($2, 'ticker', 'DUP', $3)`, first.ID, second.ID, date); err != nil {
+	firstDate := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	secondDate := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := db.Exec(context.Background(), `INSERT INTO issuer_identifiers (issuer_id, kind, value, valid_from) VALUES ($1, 'ticker', 'DUP', $3), ($2, 'ticker', 'DUP', $4)`, first.ID, second.ID, firstDate, secondDate); err != nil {
 		t.Fatal(err)
 	}
 	members := make([]domain.Issuer, 30)

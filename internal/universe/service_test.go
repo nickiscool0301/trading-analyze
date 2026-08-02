@@ -2,6 +2,8 @@ package universe
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -90,8 +92,8 @@ func TestSyncRejectsCollapsedIssuerMemberships(t *testing.T) {
 }
 
 func TestSyncRetriesAdoptExistingVerifiedEvidenceKey(t *testing.T) {
-	objects := &fakeObjects{key: "sha256/key"}
-	repo := &fakeRepository{err: domain.ErrUniverseConflict}
+	objects := &fakeObjects{computed: true}
+	repo := &fakeRepository{err: domain.ErrUniverseConflict, failOnce: true}
 	input := validInput(validMembers())
 	result := validate.Result{SHA256: "18a44e4002150c81914ba84bad719bc41fed145fd948ca072289ba35e2bb7141", ByteLength: 13, Bytes: []byte("%PDF-verified")}
 	newService := func() *Service {
@@ -99,8 +101,11 @@ func TestSyncRetriesAdoptExistingVerifiedEvidenceKey(t *testing.T) {
 	}
 	_, _ = newService().Sync(context.Background(), input)
 	_, _ = newService().Sync(context.Background(), input)
-	if objects.calls != 2 || objects.keys[0] != objects.keys[1] {
+	if objects.calls != 2 || objects.keys[0] != objects.keys[1] || len(objects.writes) != 1 || objects.deletes != 0 {
 		t.Fatalf("evidence adoption calls=%d keys=%v", objects.calls, objects.keys)
+	}
+	if objects.keys[0] != "sha256/18/a4/18a44e4002150c81914ba84bad719bc41fed145fd948ca072289ba35e2bb7141" {
+		t.Fatalf("unexpected SHA-derived key %q", objects.keys[0])
 	}
 }
 
@@ -136,30 +141,56 @@ func (f fakeValidator) Validate(context.Context, io.Reader) (validate.Result, er
 }
 
 type fakeObjects struct {
-	key   string
-	calls int
-	keys  []string
+	key      string
+	computed bool
+	calls    int
+	keys     []string
+	writes   map[string]int
+	deletes  int
 }
 
-func (f *fakeObjects) PutVerified(context.Context, validate.Result) (string, error) {
+func (f *fakeObjects) PutVerified(_ context.Context, result validate.Result) (string, error) {
 	f.calls++
-	f.keys = append(f.keys, f.key)
-	return f.key, nil
+	key := f.key
+	if f.computed {
+		sum := sha256.Sum256(result.Bytes)
+		hash := hex.EncodeToString(sum[:])
+		key = "sha256/" + hash[:2] + "/" + hash[2:4] + "/" + hash
+	}
+	if f.writes == nil {
+		f.writes = make(map[string]int)
+	}
+	if f.writes[key] == 0 {
+		f.writes[key]++
+	}
+	f.keys = append(f.keys, key)
+	return key, nil
 }
 
 type fakeRepository struct {
 	snapshot domain.UniverseSnapshot
 	err      error
+	failOnce bool
+	calls    int
 }
 
 func (f *fakeRepository) SyncUniverse(_ context.Context, snapshot domain.UniverseSnapshot) (domain.UniverseSnapshot, error) {
-	if len(f.snapshot.Members) == 0 && f.err == nil {
+	f.calls++
+	if f.failOnce && f.calls == 1 {
+		return domain.UniverseSnapshot{}, f.err
+	}
+	if len(f.snapshot.Members) == 0 && !f.failOnce {
+		for i := range snapshot.Members {
+			snapshot.Members[i].ID = fmt.Sprintf("issuer-%d", i)
+		}
+	}
+	if f.failOnce && len(f.snapshot.Members) == 0 {
 		for i := range snapshot.Members {
 			snapshot.Members[i].ID = fmt.Sprintf("issuer-%d", i)
 		}
 	}
 	f.snapshot = snapshot
-	if f.err != nil {
+	if f.err != nil && !f.failOnce {
 		return domain.UniverseSnapshot{}, f.err
 	}
 	return snapshot, nil

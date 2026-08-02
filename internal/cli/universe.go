@@ -108,13 +108,12 @@ func newUniverseCommand(cfg config.Config, factory UniverseServiceFactory) *cobr
 	return cmd
 }
 
-func readUniverseInput(path string) (universe.Input, error) {
+func readUniverseInput(path string) (input universe.Input, readErr error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return universe.Input{}, err
 	}
-	defer f.Close()
-	var input universe.Input
+	defer func() { readErr = errors.Join(readErr, f.Close()) }()
 	decoder := yaml.NewDecoder(f)
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&input); err != nil {

@@ -11,6 +11,7 @@ import (
 	"trading-analyze/internal/domain"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -86,7 +87,11 @@ RETURNING id, legal_name, fiscal_year_end_month, fiscal_year_end_day, expected_s
 			if value == "" {
 				continue
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO issuer_identifiers (issuer_id, kind, value, valid_from) VALUES ($1, $2, $3, CURRENT_DATE) ON CONFLICT DO NOTHING`, stored.ID, kind, value); err != nil {
+			from := time.Now().UTC().Truncate(24 * time.Hour)
+			if err := validateIdentifierRange(tx, ctx, kind, value, stored.ID, from, nil); err != nil {
+				return domain.Issuer{}, err
+			}
+			if err := insertIdentifier(tx, ctx, stored.ID, kind, value, from, nil); err != nil {
 				return domain.Issuer{}, fmt.Errorf("upsert issuer identifier: %w", err)
 			}
 		}
@@ -141,7 +146,10 @@ func (r *Repository) syncUniverse(ctx context.Context, snapshot domain.UniverseS
 			return domain.UniverseSnapshot{}, fmt.Errorf("update issuer: %w", err)
 		}
 		for kind, value := range map[string]string{"ticker": member.Ticker, "venue": member.Venue} {
-			if _, err := tx.Exec(ctx, `INSERT INTO issuer_identifiers (issuer_id, kind, value, valid_from, valid_to) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`, issuer.ID, kind, value, snapshot.EffectiveFrom, snapshot.EffectiveTo); err != nil {
+			if err := validateIdentifierRange(tx, ctx, kind, value, issuer.ID, snapshot.EffectiveFrom, snapshot.EffectiveTo); err != nil {
+				return domain.UniverseSnapshot{}, err
+			}
+			if err := insertIdentifier(tx, ctx, issuer.ID, kind, value, snapshot.EffectiveFrom, snapshot.EffectiveTo); err != nil {
 				return domain.UniverseSnapshot{}, fmt.Errorf("upsert issuer identifier: %w", err)
 			}
 		}
@@ -250,6 +258,7 @@ WHERE x.kind='ticker' AND x.value=$1 AND x.valid_from <= $2::date AND (x.valid_t
 	if err := rows.Err(); err != nil {
 		return domain.Issuer{}, err
 	}
+	rows.Close()
 	if len(ids) > 1 {
 		return domain.Issuer{}, domain.ErrIdentifierConflict
 	}
@@ -268,6 +277,69 @@ WHERE x.kind='ticker' AND x.value=$1 AND x.valid_from <= $2::date AND (x.valid_t
 		return domain.Issuer{}, domain.ErrIdentifierConflict
 	}
 	return scanIssuer(tx.QueryRow(ctx, `INSERT INTO issuers (legal_name) VALUES ($1) RETURNING id, legal_name, fiscal_year_end_month, fiscal_year_end_day, expected_scopes`, member.LegalName))
+}
+
+func identifierRangesOverlap(aFrom time.Time, aTo *time.Time, bFrom time.Time, bTo *time.Time) bool {
+	if aTo != nil && bFrom.After(*aTo) {
+		return false
+	}
+	if bTo != nil && aFrom.After(*bTo) {
+		return false
+	}
+	return true
+}
+
+func sameIdentifierRange(aIssuer string, aFrom time.Time, aTo *time.Time, bIssuer string, bFrom time.Time, bTo *time.Time) bool {
+	return aIssuer == bIssuer && sameDate(aFrom, bFrom) && sameDatePtr(aTo, bTo)
+}
+
+func validateIdentifierRange(tx pgx.Tx, ctx context.Context, kind, value, issuerID string, validFrom time.Time, validTo *time.Time) error {
+	rows, err := tx.Query(ctx, `SELECT issuer_id::text, valid_from, valid_to FROM issuer_identifiers WHERE kind=$1 AND value=$2 FOR UPDATE`, kind, value)
+	if err != nil {
+		return mapIdentifierConflict(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var existingIssuer string
+		var existingFrom time.Time
+		var existingTo *time.Time
+		if err := rows.Scan(&existingIssuer, &existingFrom, &existingTo); err != nil {
+			return err
+		}
+		ownershipConflict := kind == "ticker" || existingIssuer == issuerID
+		if identifierRangesOverlap(validFrom, validTo, existingFrom, existingTo) && ownershipConflict && !sameIdentifierRange(existingIssuer, existingFrom, existingTo, issuerID, validFrom, validTo) {
+			return domain.ErrIdentifierConflict
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return mapIdentifierConflict(err)
+	}
+	return nil
+}
+
+func insertIdentifier(tx pgx.Tx, ctx context.Context, issuerID, kind, value string, validFrom time.Time, validTo *time.Time) error {
+	tag, err := tx.Exec(ctx, `INSERT INTO issuer_identifiers (issuer_id, kind, value, valid_from, valid_to) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`, issuerID, kind, value, validFrom, validTo)
+	if err != nil {
+		return mapIdentifierConflict(err)
+	}
+	if tag.RowsAffected() == 0 {
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM issuer_identifiers WHERE issuer_id=$1 AND kind=$2 AND value=$3 AND valid_from=$4 AND valid_to IS NOT DISTINCT FROM $5)`, issuerID, kind, value, validFrom, validTo).Scan(&exists); err != nil {
+			return mapIdentifierConflict(err)
+		}
+		if !exists {
+			return domain.ErrIdentifierConflict
+		}
+	}
+	return nil
+}
+
+func mapIdentifierConflict(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && (pgErr.Code == "23505" || pgErr.Code == "23P01") {
+		return domain.ErrIdentifierConflict
+	}
+	return err
 }
 
 func sameUniverseSnapshot(stored, supplied domain.UniverseSnapshot) bool {
