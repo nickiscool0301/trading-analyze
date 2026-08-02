@@ -5,8 +5,10 @@ go 1.23.4
 require (
 	github.com/minio/minio-go/v7 v7.0.95
 	github.com/spf13/cobra v1.9.1
+	github.com/temoto/robotstxt v1.1.2
 	github.com/testcontainers/testcontainers-go/modules/minio v0.38.0
 	golang.org/x/text v0.26.0
+	golang.org/x/time v0.12.0
 )
 
 require (

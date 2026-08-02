@@ -1,0 +1,307 @@
+package fetch
+
+import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"io"
+	"math/rand"
+	"net/http"
+	"net/url"
+	"sync"
+	"time"
+
+	"golang.org/x/time/rate"
+	"trading-analyze/internal/config"
+)
+
+type Response struct {
+	Body        io.ReadCloser
+	StatusCode  int
+	FinalURL    string
+	Headers     http.Header
+	NotModified bool
+}
+
+type Request struct {
+	URL           string
+	ETag          string
+	ModifiedSince string
+}
+
+type Option func(*Client)
+
+func WithHTTPClient(client *http.Client) Option {
+	return func(c *Client) {
+		if client == nil {
+			return
+		}
+		copy := *client
+		if copy.Timeout == 0 {
+			copy.Timeout = 30 * time.Second
+		}
+		c.httpClient = &copy
+	}
+}
+func WithMaxAttempts(n int) Option {
+	return func(c *Client) {
+		if n > 0 {
+			c.maxAttempts = n
+		}
+	}
+}
+func WithBackoff(d time.Duration) Option {
+	return func(c *Client) {
+		if d >= 0 {
+			c.backoff = d
+		}
+	}
+}
+func WithJitter(fn func(time.Duration) time.Duration) Option {
+	return func(c *Client) { c.jitter = fn }
+}
+func WithSleep(fn func(context.Context, time.Duration) error) Option {
+	return func(c *Client) { c.sleep = fn }
+}
+func WithNow(fn func() time.Time) Option { return func(c *Client) { c.now = fn } }
+func WithRobotsRetryWindow(d time.Duration) Option {
+	return func(c *Client) {
+		if d >= 0 {
+			c.robotsRetryWindow = d
+		}
+	}
+}
+func WithRobotsDisabled() Option              { return func(c *Client) { c.robotsDisabled = true } }
+func WithRobotsUserAgent(agent string) Option { return func(c *Client) { c.userAgent = agent } }
+
+type hostState struct {
+	limiter *rate.Limiter
+	sem     chan struct{}
+}
+
+type Client struct {
+	httpClient         *http.Client
+	userAgent          string
+	perHostRPS         int
+	perHostConcurrency int
+	maxAttempts        int
+	backoff            time.Duration
+	jitter             func(time.Duration) time.Duration
+	sleep              func(context.Context, time.Duration) error
+	now                func() time.Time
+	robotsRetryWindow  time.Duration
+	robotsDisabled     bool
+	hostsMu            sync.Mutex
+	hosts              map[string]*hostState
+	robots             map[string]robotsEntry
+}
+
+func New(cfg config.Config, options ...Option) *Client {
+	rps := cfg.PerHostRPS
+	if rps <= 0 {
+		rps = 1
+	}
+	client := &Client{
+		httpClient: http.DefaultClient,
+		userAgent:  "trading-analyze/1.0 (+" + cfg.CrawlerContact + ")",
+		perHostRPS: rps, perHostConcurrency: 1,
+		maxAttempts: 3, backoff: time.Second, robotsRetryWindow: time.Hour,
+		now: time.Now, hosts: make(map[string]*hostState), robots: make(map[string]robotsEntry),
+	}
+	defaultHTTPClient := *http.DefaultClient
+	if defaultHTTPClient.Timeout == 0 {
+		defaultHTTPClient.Timeout = 30 * time.Second
+	}
+	client.httpClient = &defaultHTTPClient
+	client.jitter = func(d time.Duration) time.Duration {
+		if d <= 0 {
+			return 0
+		}
+		return time.Duration(rand.Int63n(int64(d)/2 + 1))
+	}
+	client.sleep = sleepContext
+	for _, option := range options {
+		option(client)
+	}
+	return client
+}
+
+func (c *Client) Get(ctx context.Context, rawURL string) (Response, error) {
+	return c.GetConditional(ctx, Request{URL: rawURL})
+}
+
+func (c *Client) GetConditional(ctx context.Context, request Request) (Response, error) {
+	target, err := validateURL(request.URL)
+	if err != nil {
+		return Response{}, err
+	}
+	if err := c.checkRobots(ctx, target); err != nil {
+		return Response{}, err
+	}
+	headers := make(http.Header)
+	if request.ETag != "" {
+		headers.Set("If-None-Match", request.ETag)
+	}
+	if request.ModifiedSince != "" {
+		headers.Set("If-Modified-Since", request.ModifiedSince)
+	}
+	for attempt := 1; attempt <= c.maxAttempts; attempt++ {
+		response, err := c.doRequest(ctx, target, headers)
+		if err == nil {
+			return response, nil
+		}
+		if ClassOf(err) != ErrorTransient || attempt == c.maxAttempts {
+			return Response{}, err
+		}
+		delay := c.backoff * time.Duration(1<<(attempt-1))
+		if delay > 30*time.Second {
+			delay = 30 * time.Second
+		}
+		if retryAfter, ok := retryAfterFromError(err, c.now()); ok && retryAfter > delay {
+			delay = retryAfter
+		}
+		if c.jitter != nil {
+			delay += c.jitter(delay)
+		}
+		if delay > 30*time.Second {
+			delay = 30 * time.Second
+		}
+		if err := c.sleep(ctx, delay); err != nil {
+			return Response{}, err
+		}
+	}
+	return Response{}, newClassifiedError(ErrorTransient, context.Canceled)
+}
+
+type responseError struct {
+	err        error
+	retryAfter string
+}
+
+func (e *responseError) Error() string { return e.err.Error() }
+func (e *responseError) Unwrap() error { return e.err }
+func retryAfterFromError(err error, now time.Time) (time.Duration, bool) {
+	var responseErr *responseError
+	if !errors.As(err, &responseErr) {
+		return 0, false
+	}
+	return parseRetryAfter(responseErr.retryAfter, now)
+}
+
+func (c *Client) doRequest(ctx context.Context, target *url.URL, headers http.Header) (Response, error) {
+	response, err := c.doRequestRaw(ctx, target, headers)
+	if err != nil {
+		return Response{}, err
+	}
+	if response.StatusCode >= 200 && response.StatusCode < 400 {
+		return response, nil
+	}
+	bodyErr := &responseError{
+		err:        newClassifiedError(classifyStatus(response.StatusCode), errors.New(http.StatusText(response.StatusCode))),
+		retryAfter: response.Headers.Get("Retry-After"),
+	}
+	if response.Body != nil {
+		_ = response.Body.Close()
+	}
+	return Response{}, bodyErr
+}
+
+func (c *Client) doRequestRaw(ctx context.Context, target *url.URL, headers http.Header) (Response, error) {
+	state := c.hostState(target)
+	if err := state.limiter.Wait(ctx); err != nil {
+		if ctx.Err() != nil {
+			return Response{}, ctx.Err()
+		}
+		return Response{}, newClassifiedError(ErrorTransient, err)
+	}
+	select {
+	case state.sem <- struct{}{}:
+	case <-ctx.Done():
+		return Response{}, ctx.Err()
+	}
+	release := func() { <-state.sem }
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		release()
+		return Response{}, newClassifiedError(ErrorPermanent, err)
+	}
+	request.Header.Set("User-Agent", c.userAgent)
+	for key, values := range headers {
+		request.Header[key] = append([]string(nil), values...)
+	}
+	response, err := c.httpClient.Do(request)
+	if err != nil {
+		release()
+		if isTLSError(err) {
+			return Response{}, newClassifiedError(ErrorTLS, err)
+		}
+		if ctx.Err() != nil {
+			return Response{}, ctx.Err()
+		}
+		if isTransientNetworkError(err) {
+			return Response{}, newClassifiedError(ErrorTransient, err)
+		}
+		return Response{}, newClassifiedError(ErrorPermanent, err)
+	}
+	if response.StatusCode == http.StatusNotModified {
+		_ = response.Body.Close()
+		release()
+		return Response{StatusCode: response.StatusCode, FinalURL: response.Request.URL.String(), Headers: response.Header.Clone(), NotModified: true}, nil
+	}
+	return Response{Body: &releaseBody{ReadCloser: response.Body, release: release}, StatusCode: response.StatusCode, FinalURL: response.Request.URL.String(), Headers: response.Header.Clone()}, nil
+}
+
+type releaseBody struct {
+	io.ReadCloser
+	once    sync.Once
+	release func()
+}
+
+func (b *releaseBody) Close() error {
+	var err error
+	b.once.Do(func() { err = b.ReadCloser.Close(); b.release() })
+	return err
+}
+
+func (c *Client) hostState(target *url.URL) *hostState {
+	host := normalizeHost(target)
+	c.hostsMu.Lock()
+	defer c.hostsMu.Unlock()
+	if state := c.hosts[host]; state != nil {
+		return state
+	}
+	state := &hostState{limiter: rate.NewLimiter(rate.Limit(c.perHostRPS), 1), sem: make(chan struct{}, c.perHostConcurrency)}
+	c.hosts[host] = state
+	return state
+}
+
+func validateURL(raw string) (*url.URL, error) {
+	target, err := url.Parse(raw)
+	if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" || target.User != nil || target.Hostname() == "" {
+		return nil, ErrInvalidURL
+	}
+	return target, nil
+}
+
+func isTLSError(err error) bool {
+	var unknown x509.UnknownAuthorityError
+	var unknownPtr *x509.UnknownAuthorityError
+	var hostname x509.HostnameError
+	var hostnamePtr *x509.HostnameError
+	var expired x509.CertificateInvalidError
+	var expiredPtr *x509.CertificateInvalidError
+	return errors.As(err, &unknown) || errors.As(err, &unknownPtr) ||
+		errors.As(err, &hostname) || errors.As(err, &hostnamePtr) ||
+		errors.As(err, &expired) || errors.As(err, &expiredPtr)
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
