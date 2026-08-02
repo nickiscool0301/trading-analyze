@@ -129,10 +129,6 @@ func canonicalSeedURL(raw string) (string, error) {
 		escapedPath = "/"
 		parsed.Path = "/"
 	}
-	if safeTrailingSlashEquivalence(escapedPath) && escapedPath != "/" {
-		escapedPath = strings.TrimRight(escapedPath, "/")
-		parsed.Path = strings.TrimRight(parsed.Path, "/")
-	}
 	parsed.RawPath = escapedPath
 	values, err := url.ParseQuery(parsed.RawQuery)
 	if err != nil {
@@ -158,18 +154,6 @@ func normalizeEscapedPath(escaped string) string {
 		normalized.WriteByte(escaped[i])
 	}
 	return normalized.String()
-}
-
-func safeTrailingSlashEquivalence(escaped string) bool {
-	if strings.Contains(escaped, "%") {
-		return false
-	}
-	for _, segment := range strings.Split(escaped, "/") {
-		if segment == "." || segment == ".." {
-			return false
-		}
-	}
-	return strings.HasSuffix(escaped, "/")
 }
 
 func isHex(value byte) bool {
