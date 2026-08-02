@@ -11,7 +11,7 @@ import (
 	"github.com/pressly/goose/v3"
 )
 
-//go:embed migrations/00001_initial.sql
+//go:embed migrations/*.sql
 var migrationFiles embed.FS
 
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {

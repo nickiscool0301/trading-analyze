@@ -1,6 +1,11 @@
 package domain
 
-import "time"
+import (
+	"errors"
+	"time"
+)
+
+var ErrUniverseConflict = errors.New("universe snapshot conflicts with existing snapshot")
 
 type Issuer struct {
 	ID                 string

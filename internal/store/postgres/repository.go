@@ -113,24 +113,94 @@ RETURNING id, COALESCE(issuer_id::text, ''), owner_kind, name, seed_url, adapter
 }
 
 func (r *Repository) CreateUniverseSnapshot(ctx context.Context, snapshot domain.UniverseSnapshot) (domain.UniverseSnapshot, error) {
+	return r.SyncUniverse(ctx, snapshot)
+}
+
+func (r *Repository) SyncUniverse(ctx context.Context, snapshot domain.UniverseSnapshot) (domain.UniverseSnapshot, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return domain.UniverseSnapshot{}, err
 	}
 	defer tx.Rollback(ctx)
-	row := tx.QueryRow(ctx, `INSERT INTO universe_snapshots (id, name, announced_at, effective_from, effective_to, evidence_url, evidence_sha256, canonical)
-VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8)
-ON CONFLICT (name, effective_from) DO UPDATE SET announced_at=EXCLUDED.announced_at, effective_to=EXCLUDED.effective_to, evidence_url=EXCLUDED.evidence_url, evidence_sha256=EXCLUDED.evidence_sha256, canonical=EXCLUDED.canonical
-WHERE $1::uuid IS NULL OR universe_snapshots.id = EXCLUDED.id
-RETURNING id, name, announced_at, effective_from, effective_to, evidence_url, evidence_sha256, canonical`, uuidArg(snapshot.ID), snapshot.Name, snapshot.AnnouncedAt, snapshot.EffectiveFrom, snapshot.EffectiveTo, snapshot.EvidenceURL, snapshot.EvidenceSHA256, snapshot.Canonical)
-	var out domain.UniverseSnapshot
-	if err := row.Scan(&out.ID, &out.Name, &out.AnnouncedAt, &out.EffectiveFrom, &out.EffectiveTo, &out.EvidenceURL, &out.EvidenceSHA256, &out.Canonical); err != nil {
-		return out, identityConflict("create universe snapshot", err)
-	}
+	resolved := make([]domain.Issuer, 0, len(snapshot.Members))
 	for _, member := range snapshot.Members {
-		if member.ID == "" {
-			return domain.UniverseSnapshot{}, fmt.Errorf("universe member %q has empty ID", member.LegalName)
+		var issuer domain.Issuer
+		if member.ID != "" {
+			issuer, err = scanIssuer(tx.QueryRow(ctx, `SELECT id, legal_name, fiscal_year_end_month, fiscal_year_end_day, expected_scopes FROM issuers WHERE id=$1`, member.ID))
+		} else {
+			issuer, err = scanIssuer(tx.QueryRow(ctx, `SELECT i.id, i.legal_name, i.fiscal_year_end_month, i.fiscal_year_end_day, i.expected_scopes FROM issuers i JOIN issuer_identifiers x ON x.issuer_id=i.id WHERE x.kind='ticker' AND x.value=$1 ORDER BY x.valid_from DESC LIMIT 1`, member.Ticker))
+			if errors.Is(err, pgx.ErrNoRows) {
+				issuer, err = scanIssuer(tx.QueryRow(ctx, `INSERT INTO issuers (legal_name) VALUES ($1) RETURNING id, legal_name, fiscal_year_end_month, fiscal_year_end_day, expected_scopes`, member.LegalName))
+			}
 		}
+		if err != nil {
+			return domain.UniverseSnapshot{}, fmt.Errorf("resolve issuer %q: %w", member.LegalName, err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE issuers SET legal_name=$2 WHERE id=$1`, issuer.ID, member.LegalName); err != nil {
+			return domain.UniverseSnapshot{}, fmt.Errorf("update issuer: %w", err)
+		}
+		for kind, value := range map[string]string{"ticker": member.Ticker, "venue": member.Venue} {
+			if _, err := tx.Exec(ctx, `INSERT INTO issuer_identifiers (issuer_id, kind, value, valid_from, valid_to) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`, issuer.ID, kind, value, snapshot.EffectiveFrom, snapshot.EffectiveTo); err != nil {
+				return domain.UniverseSnapshot{}, fmt.Errorf("upsert issuer identifier: %w", err)
+			}
+		}
+		issuer.Ticker, issuer.Venue = member.Ticker, member.Venue
+		resolved = append(resolved, issuer)
+	}
+	row := tx.QueryRow(ctx, `INSERT INTO universe_snapshots (id, name, announced_at, effective_from, effective_to, evidence_url, evidence_sha256, evidence_object_key, canonical)
+VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9)
+ON CONFLICT (name, effective_from) DO NOTHING
+RETURNING id, name, announced_at, effective_from, effective_to, evidence_url, evidence_sha256, evidence_object_key, canonical`, uuidArg(snapshot.ID), snapshot.Name, snapshot.AnnouncedAt, snapshot.EffectiveFrom, snapshot.EffectiveTo, snapshot.EvidenceURL, snapshot.EvidenceSHA256, snapshot.EvidenceObjectKey, snapshot.Canonical)
+	var out domain.UniverseSnapshot
+	inserted := true
+	if err := row.Scan(&out.ID, &out.Name, &out.AnnouncedAt, &out.EffectiveFrom, &out.EffectiveTo, &out.EvidenceURL, &out.EvidenceSHA256, &out.EvidenceObjectKey, &out.Canonical); err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return out, fmt.Errorf("create universe snapshot: %w", err)
+		}
+		inserted = false
+		if err := tx.QueryRow(ctx, `SELECT id, name, announced_at, effective_from, effective_to, evidence_url, evidence_sha256, evidence_object_key, canonical FROM universe_snapshots WHERE name=$1 AND effective_from=$2`, snapshot.Name, snapshot.EffectiveFrom).Scan(&out.ID, &out.Name, &out.AnnouncedAt, &out.EffectiveFrom, &out.EffectiveTo, &out.EvidenceURL, &out.EvidenceSHA256, &out.EvidenceObjectKey, &out.Canonical); err != nil {
+			return out, identityConflict("create universe snapshot", err)
+		}
+		if snapshot.ID != "" && snapshot.ID != out.ID {
+			return out, identityConflict("create universe snapshot", pgx.ErrNoRows)
+		}
+	}
+	if !sameUniverseSnapshot(out, snapshot) {
+		return domain.UniverseSnapshot{}, domain.ErrUniverseConflict
+	}
+	var existingIDs []string
+	rows, err := tx.Query(ctx, `SELECT issuer_id::text FROM universe_memberships WHERE snapshot_id=$1`, out.ID)
+	if err != nil {
+		return domain.UniverseSnapshot{}, fmt.Errorf("read universe memberships: %w", err)
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return domain.UniverseSnapshot{}, err
+		}
+		existingIDs = append(existingIDs, id)
+	}
+	rows.Close()
+	if !inserted && len(existingIDs) != len(resolved) {
+		return domain.UniverseSnapshot{}, domain.ErrUniverseConflict
+	}
+	for _, member := range resolved {
+		if inserted {
+			break
+		}
+		found := false
+		for _, id := range existingIDs {
+			if member.ID == id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return domain.UniverseSnapshot{}, domain.ErrUniverseConflict
+		}
+	}
+	for _, member := range resolved {
 		if _, err := tx.Exec(ctx, `INSERT INTO universe_memberships (snapshot_id, issuer_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, out.ID, member.ID); err != nil {
 			return domain.UniverseSnapshot{}, fmt.Errorf("create universe membership: %w", err)
 		}
@@ -138,8 +208,25 @@ RETURNING id, name, announced_at, effective_from, effective_to, evidence_url, ev
 	if err := tx.Commit(ctx); err != nil {
 		return domain.UniverseSnapshot{}, err
 	}
-	out.Members = snapshot.Members
+	out.Members = resolved
 	return out, nil
+}
+
+func sameUniverseSnapshot(stored, supplied domain.UniverseSnapshot) bool {
+	return stored.Name == supplied.Name && stored.AnnouncedAt.Equal(supplied.AnnouncedAt) && sameDate(stored.EffectiveFrom, supplied.EffectiveFrom) && sameDatePtr(stored.EffectiveTo, supplied.EffectiveTo) && stored.EvidenceURL == supplied.EvidenceURL && stored.EvidenceSHA256 == supplied.EvidenceSHA256 && stored.EvidenceObjectKey == supplied.EvidenceObjectKey && stored.Canonical == supplied.Canonical
+}
+
+func sameDatePtr(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return sameDate(*a, *b)
+}
+
+func sameDate(a, b time.Time) bool {
+	yearA, monthA, dayA := a.Date()
+	yearB, monthB, dayB := b.Date()
+	return yearA == yearB && monthA == monthB && dayA == dayB
 }
 
 func (r *Repository) UpsertCandidate(ctx context.Context, candidate domain.Candidate) (domain.Candidate, error) {

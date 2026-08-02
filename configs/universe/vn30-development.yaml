@@ -1,0 +1,36 @@
+name: VN30
+announced_at: 2026-07-03T00:00:00+07:00
+effective_from: 2026-07-06T00:00:00+07:00
+evidence_url: https://staticfile.hsx.vn/Uploads/UploadDocuments/2476690/20260703%20-%20FUEKIV30%20-%20DMCK%20co%20cau%20ngay%2006.07.2026.pdf
+canonical: false
+members:
+  - {ticker: ACB, legal_name: Asia Commercial Joint Stock Bank, venue: HOSE}
+  - {ticker: BID, legal_name: Joint Stock Commercial Bank for Investment and Development of Vietnam, venue: HOSE}
+  - {ticker: BSR, legal_name: Binh Son Refining and Petrochemical Joint Stock Company, venue: HOSE}
+  - {ticker: CTG, legal_name: Vietnam Joint Stock Commercial Bank for Industry and Trade, venue: HOSE}
+  - {ticker: FPT, legal_name: FPT Corporation, venue: HOSE}
+  - {ticker: GAS, legal_name: PetroVietnam Gas Joint Stock Corporation, venue: HOSE}
+  - {ticker: GVR, legal_name: Vietnam Rubber Group - Joint Stock Company, venue: HOSE}
+  - {ticker: HDB, legal_name: Ho Chi Minh City Development Joint Stock Commercial Bank, venue: HOSE}
+  - {ticker: HPG, legal_name: Hoa Phat Group Joint Stock Company, venue: HOSE}
+  - {ticker: LPB, legal_name: Loc Phat Vietnam Joint Stock Commercial Bank, venue: HOSE}
+  - {ticker: MBB, legal_name: Military Commercial Joint Stock Bank, venue: HOSE}
+  - {ticker: MSN, legal_name: Masan Group Corporation, venue: HOSE}
+  - {ticker: MWG, legal_name: Mobile World Investment Corporation, venue: HOSE}
+  - {ticker: PLX, legal_name: Vietnam National Petroleum Group, venue: HOSE}
+  - {ticker: SAB, legal_name: Saigon Beer-Alcohol-Beverage Corporation, venue: HOSE}
+  - {ticker: SHB, legal_name: Saigon-Hanoi Commercial Joint Stock Bank, venue: HOSE}
+  - {ticker: SSB, legal_name: Southeast Asia Commercial Joint Stock Bank, venue: HOSE}
+  - {ticker: SSI, legal_name: SSI Securities Corporation, venue: HOSE}
+  - {ticker: STB, legal_name: Saigon Thuong Tin Commercial Joint Stock Bank, venue: HOSE}
+  - {ticker: TCB, legal_name: Vietnam Technological and Commercial Joint Stock Bank, venue: HOSE}
+  - {ticker: TPB, legal_name: Tien Phong Commercial Joint Stock Bank, venue: HOSE}
+  - {ticker: VCB, legal_name: Joint Stock Commercial Bank for Foreign Trade of Vietnam, venue: HOSE}
+  - {ticker: VHM, legal_name: Vinhomes Joint Stock Company, venue: HOSE}
+  - {ticker: VIB, legal_name: Vietnam International Commercial Joint Stock Bank, venue: HOSE}
+  - {ticker: VIC, legal_name: Vingroup Joint Stock Company, venue: HOSE}
+  - {ticker: VJC, legal_name: Vietjet Aviation Joint Stock Company, venue: HOSE}
+  - {ticker: VNM, legal_name: Vietnam Dairy Products Joint Stock Company, venue: HOSE}
+  - {ticker: VPB, legal_name: Vietnam Prosperity Joint Stock Commercial Bank, venue: HOSE}
+  - {ticker: VPL, legal_name: Vinpearl Joint Stock Company, venue: HOSE}
+  - {ticker: VRE, legal_name: Vincom Retail Joint Stock Company, venue: HOSE}
