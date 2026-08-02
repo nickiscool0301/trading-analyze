@@ -15,7 +15,7 @@ import (
 )
 
 var (
-	ErrAdapterNotFound = errors.New("source adapter not found")
+	ErrAdapterNotFound = adapters.ErrUnknownAdapter
 	ErrInvalidAdapter  = errors.New("source adapter is nil")
 )
 

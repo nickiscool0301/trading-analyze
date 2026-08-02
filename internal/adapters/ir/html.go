@@ -99,12 +99,51 @@ func discoverLinks(source domain.Source, issuer domain.Issuer, window adapters.D
 			LandingURL: source.SeedURL, ArtifactURL: artifactURL,
 			OriginalTitle: title, Metadata: map[string]any{"page_sha256": pageSHA},
 		})
+		if publishedAt := explicitPublishedAt(selection); publishedAt != nil {
+			items[len(items)-1].PublishedAt = publishedAt
+		}
 		if inferredPeriodEnd != nil {
 			items[len(items)-1].Metadata["inferred_period_end"] = inferredPeriodEnd.Format("2006-01-02")
 		}
 	})
 	sort.Slice(items, func(i, j int) bool { return items[i].ArtifactURL < items[j].ArtifactURL })
 	return items, nil
+}
+
+func explicitPublishedAt(selection *goquery.Selection) *time.Time {
+	values := make([]string, 0, 3)
+	for _, attr := range []string{"data-published-at", "data-publication-date"} {
+		if value, ok := selection.Attr(attr); ok {
+			values = append(values, value)
+		}
+	}
+	selection.AddSelection(selection.Parents()).Each(func(_ int, item *goquery.Selection) {
+		if value, ok := item.Attr("datetime"); ok {
+			values = append(values, value)
+		}
+		for _, attr := range []string{"data-published-at", "data-publication-date"} {
+			if value, ok := item.Attr(attr); ok {
+				values = append(values, value)
+			}
+		}
+	})
+	selection.Parents().Find("[datetime], [data-published-at], [data-publication-date]").Each(func(_ int, item *goquery.Selection) {
+		if value, ok := item.Attr("datetime"); ok {
+			values = append(values, value)
+		}
+		for _, attr := range []string{"data-published-at", "data-publication-date"} {
+			if value, ok := item.Attr(attr); ok {
+				values = append(values, value)
+			}
+		}
+	})
+	for _, value := range values {
+		if parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(value)); err == nil {
+			parsed = parsed.UTC()
+			return &parsed
+		}
+	}
+	return nil
 }
 
 func fetchCandidate(ctx context.Context, fetcher Fetcher, candidate domain.Candidate) (adapters.FetchedDocument, error) {

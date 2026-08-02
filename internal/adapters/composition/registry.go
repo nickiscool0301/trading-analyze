@@ -8,7 +8,7 @@ import (
 
 // NewRegistry wires production adapters without making the hose package import its consumers.
 func NewRegistry(browser hose.DisclosureBrowser, fetcher hose.Fetcher) adapters.Registry {
-	return adapters.Registry{
+	return adapters.NewRegistry(map[domain.AdapterKind]adapters.SourceAdapter{
 		domain.AdapterHOSEDisclosures: hose.NewDisclosureAdapter(browser, fetcher),
-	}
+	})
 }

@@ -1,0 +1,48 @@
+sources:
+  - id: hose-disclosures
+    owner_kind: exchange
+    name: HOSE issuer disclosures
+    seed_url: https://www.hsx.vn/vi/quy-dinh-hose/cong-bo-thong-tin
+    adapter_kind: hose_disclosures
+    cadence: daily
+    allowed_artifact_hosts: [staticfile.hsx.vn]
+  - id: ir-acb
+    ticker: ACB
+    owner_kind: issuer_ir
+    name: ACB Investor Relations
+    seed_url: https://acb.com.vn/nha-dau-tu
+    adapter_kind: browser_links
+    cadence: weekly
+    allowed_artifact_hosts: [acb.com.vn]
+  - id: ir-bsr
+    ticker: BSR
+    owner_kind: issuer_ir
+    name: BSR Financial Statements
+    seed_url: https://bsr.com.vn/bao-cao-tai-chinh
+    adapter_kind: html
+    cadence: weekly
+    allowed_artifact_hosts: [bsr.com.vn]
+  - id: ir-fpt
+    ticker: FPT
+    owner_kind: issuer_ir
+    name: FPT Financial Reports
+    seed_url: https://fpt.com/en/ir/report?tab=3
+    adapter_kind: browser_links
+    cadence: weekly
+    allowed_artifact_hosts: [fpt.com]
+  - id: ir-hpg
+    ticker: HPG
+    owner_kind: issuer_ir
+    name: Hoa Phat Financial Statements
+    seed_url: https://www.hoaphat.com.vn/quan-he-co-dong/bao-cao-tai-chinh
+    adapter_kind: html
+    cadence: weekly
+    allowed_artifact_hosts: [www.hoaphat.com.vn, hoaphat.com.vn]
+  - id: ir-vic
+    ticker: VIC
+    owner_kind: issuer_ir
+    name: Vingroup Financial Statements
+    seed_url: https://vingroup.net/en/investor-relations/financial-statement
+    adapter_kind: browser_links
+    cadence: weekly
+    allowed_artifact_hosts: [vingroup.net, www.vingroup.net]

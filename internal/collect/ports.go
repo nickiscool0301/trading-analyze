@@ -41,12 +41,4 @@ type AdapterRegistry interface {
 	For(domain.AdapterKind) (adapters.SourceAdapter, error)
 }
 
-type Registry map[domain.AdapterKind]adapters.SourceAdapter
-
-func (r Registry) For(kind domain.AdapterKind) (adapters.SourceAdapter, error) {
-	adapter, ok := r[kind]
-	if !ok || adapter == nil {
-		return nil, ErrAdapterNotFound
-	}
-	return adapter, nil
-}
+type Registry = adapters.Registry
