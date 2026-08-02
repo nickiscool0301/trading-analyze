@@ -7,8 +7,10 @@ import (
 	"time"
 
 	"trading-analyze/internal/adapters"
+	"trading-analyze/internal/coverage"
 	"trading-analyze/internal/domain"
 	"trading-analyze/internal/store/postgres"
+	"trading-analyze/internal/testutil"
 )
 
 func TestRepositoryPersistsRelatedRecordsAndNullableFields(t *testing.T) {
@@ -186,6 +188,88 @@ func TestNaturalKeyConflictWithSuppliedIDFails(t *testing.T) {
 	gap.ID = "00000000-0000-0000-0000-000000000008"
 	if _, err := repo.UpsertCoverageGap(ctx, gap); !errors.Is(err, postgres.ErrIdentityConflict) {
 		t.Fatalf("expected coverage gap identity conflict, got %v", err)
+	}
+}
+
+func TestEvidenceMutationsWaitForSharedAdvisoryLock(t *testing.T) {
+	db := testutil.NewPostgres(t)
+	defer db.Close()
+	if err := postgres.Migrate(context.Background(), db); err != nil {
+		t.Fatal(err)
+	}
+	repo := postgres.New(db)
+	lockTx, err := db.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lockTx.Rollback(context.Background())
+	if _, err := lockTx.Exec(context.Background(), `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "trading-analyze:financial-report-evidence"); err != nil {
+		t.Fatal(err)
+	}
+
+	issuer := domain.Issuer{ID: "00000000-0000-0000-0000-000000000001"}
+	source := domain.Source{ID: "source", IssuerID: issuer.ID}
+	mutations := []struct {
+		name string
+		call func(context.Context) error
+	}{
+		{"UpsertIssuer", func(ctx context.Context) error { _, err := repo.UpsertIssuer(ctx, issuer); return err }},
+		{"UpsertSource", func(ctx context.Context) error { _, err := repo.UpsertSource(ctx, source); return err }},
+		{"CreateUniverseSnapshot", func(ctx context.Context) error {
+			_, err := repo.CreateUniverseSnapshot(ctx, domain.UniverseSnapshot{})
+			return err
+		}},
+		{"SyncUniverse", func(ctx context.Context) error {
+			_, err := repo.SyncUniverse(ctx, domain.UniverseSnapshot{})
+			return err
+		}},
+		{"UpsertCandidate", func(ctx context.Context) error { _, err := repo.UpsertCandidate(ctx, domain.Candidate{}); return err }},
+		{"UpsertFinancialReport", func(ctx context.Context) error {
+			_, err := repo.UpsertFinancialReport(ctx, domain.FinancialReport{})
+			return err
+		}},
+		{"CreateRevision", func(ctx context.Context) error {
+			_, err := repo.CreateRevision(ctx, domain.ReportRevision{})
+			return err
+		}},
+		{"UpsertStoredObject", func(ctx context.Context) error {
+			_, err := repo.UpsertStoredObject(ctx, domain.StoredObject{})
+			return err
+		}},
+		{"RecordQuarantineObject", func(ctx context.Context) error {
+			_, err := repo.RecordQuarantineObject(ctx, domain.QuarantineObject{})
+			return err
+		}},
+		{"CreateDocument", func(ctx context.Context) error { _, err := repo.CreateDocument(ctx, domain.Document{}); return err }},
+		{"CreatePublication", func(ctx context.Context) error {
+			_, err := repo.CreatePublication(ctx, domain.Publication{})
+			return err
+		}},
+		{"PersistCandidate", func(ctx context.Context) error {
+			_, err := repo.PersistCandidate(ctx, domain.CandidateRecord{})
+			return err
+		}},
+		{"UpsertCoverageGap", func(ctx context.Context) error {
+			_, err := repo.UpsertCoverageGap(ctx, domain.CoverageGap{})
+			return err
+		}},
+		{"ReconcileCoverage", func(ctx context.Context) error {
+			_, err := repo.ReconcileCoverage(ctx, "snapshot", time.Time{}, func(coverage.SnapshotData) (coverage.Summary, []coverage.Transition, error) {
+				return coverage.Summary{}, nil, nil
+			})
+			return err
+		}},
+		{"CreateReviewCase", func(ctx context.Context) error { _, err := repo.CreateReviewCase(ctx, domain.ReviewCase{}); return err }},
+	}
+	for _, mutation := range mutations {
+		t.Run(mutation.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			err := mutation.call(ctx)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("expected shared lock wait to honor deadline, got %v", err)
+			}
+		})
 	}
 }
 
