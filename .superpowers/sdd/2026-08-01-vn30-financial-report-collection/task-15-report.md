@@ -56,3 +56,39 @@ CLI help verified the current flags for `universe sync`, `collect issuer`, `reco
 - The real PostgreSQL + MinIO + fixture HTTP acceptance assertions were not executed because Docker was unavailable; rerun the acceptance and `go run ./cmd/collector status --json` after starting Docker.
 - Chromium launch was not exercised in this environment; the probe is injectable and uses incognito, disabled extensions/sync, denied-download renderer flags without disabling TLS or access controls.
 - Compose healthcheck command availability inside the pinned MinIO/ClamAV images should be confirmed once containers can start.
+
+## Review Follow-up
+
+- Added root and embedded migrations for `sources.ticker_hint` and revision identity indexes.
+- `app.BuildWithDependencies` now synchronizes configured Sources transactionally, retains ticker hints before universe sync, disables removed configured Sources, registers every configured adapter, and resolves issuer Sources against active as-of ticker identifiers during collection selection. Unknown or ambiguous mappings return an actionable `ErrSourceIssuerMapping` error.
+- Added bounded startup context coverage for PostgreSQL open/migrate, MinIO bucket health/init, ClamAV PING/PONG, source loading, Chromium probing, adapter composition, and source synchronization. Caller cancellation is preserved.
+- Added production-composition acceptance cases for missing Vietnamese coverage, invalid HTML, blocked access, orphan reconciliation without deletion, resumable backfill cursors, noncanonical snapshots, Q4 versus audited annual separation, same-byte cross-Source publication deduplication, language linkage, and deterministic correction chains. Fixture servers provide allowing `robots.txt`; no live issuer web is used.
+- Updated the runbook to export `.env` before Go commands and documented concrete PostgreSQL dump/restore, MinIO mirror/quarantine, checksum, reconcile, scheduler-stop, Review Case, retry, robots/terms/licensing, and blocked-Source procedures.
+
+Review verification from this worktree:
+
+```text
+gofmt (all changed Go files)              PASS
+git diff --check                          PASS
+go test ./internal/app ./internal/store/postgres PASS
+go test ./internal/integration -count=1 -v PASS (8 Docker-gated tests skipped)
+go test ./...                             PASS
+go test -race ./...                       PASS
+go vet ./...                              PASS
+docker compose config                     PASS
+```
+
+The final Docker attempts remained unavailable:
+
+```text
+docker compose up -d --wait
+unable to get image 'clamav/clamav:1.4':
+Cannot connect to the Docker daemon at unix:///Users/nick/.docker/run/docker.sock.
+Is the docker daemon running?
+
+docker compose ps --format json
+Cannot connect to the Docker daemon at unix:///Users/nick/.docker/run/docker.sock.
+Is the docker daemon running?
+```
+
+No full-stack acceptance pass is claimed. No project containers or volumes were created, so no teardown was required.

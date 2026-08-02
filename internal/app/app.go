@@ -31,6 +31,8 @@ import (
 
 var ErrNotConfigured = errors.New("application operation is not configured")
 
+const defaultStartupTimeout = 60 * time.Second
+
 type Operations interface {
 	Incremental(context.Context, bool) error
 	IncrementalIssuerIR(context.Context, bool) error
@@ -116,8 +118,30 @@ type cleanup struct {
 }
 
 type BuildDependencies struct {
-	BrowserHealth func(context.Context) error
-	LoadSources   func(string) ([]domain.Source, error)
+	BrowserHealth     func(context.Context) error
+	LoadSources       func(string) ([]domain.Source, error)
+	Fetcher           ir.Fetcher
+	Renderer          ir.Renderer
+	DisclosureBrowser hose.DisclosureBrowser
+}
+
+type sourceLoadResult struct {
+	sources []domain.Source
+	err     error
+}
+
+func loadSources(ctx context.Context, loader func(string) ([]domain.Source, error), path string) ([]domain.Source, error) {
+	result := make(chan sourceLoadResult, 1)
+	go func() {
+		sources, err := loader(path)
+		result <- sourceLoadResult{sources: sources, err: err}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case loaded := <-result:
+		return loaded.sources, loaded.err
+	}
 }
 
 func needsBrowser(sources []domain.Source) bool {
@@ -143,6 +167,8 @@ func Build(ctx context.Context, cfg config.Config) (*App, func() error, error) {
 }
 
 func BuildWithDependencies(ctx context.Context, cfg config.Config, deps BuildDependencies) (*App, func() error, error) {
+	startupCtx, cancelStartup := startupContext(ctx, cfg.StartupTimeout)
+	defer cancelStartup()
 	if cfg.SourcesPath == "" {
 		cfg.SourcesPath = "configs/sources.yaml"
 	}
@@ -158,43 +184,54 @@ func BuildWithDependencies(ctx context.Context, cfg config.Config, deps BuildDep
 	if deps.LoadSources == nil {
 		deps.LoadSources = config.LoadSources
 	}
-	pool, err := postgres.Open(ctx, cfg)
+	pool, err := postgres.Open(startupCtx, cfg)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open PostgreSQL: %w", err)
 	}
 	closeAll := func() error { pool.Close(); return nil }
-	if err := postgres.Migrate(ctx, pool); err != nil {
+	if err := postgres.Migrate(startupCtx, pool); err != nil {
 		_ = closeAll()
 		return nil, nil, fmt.Errorf("migrate PostgreSQL: %w", err)
 	}
-	objects, err := object.New(ctx, cfg)
+	objects, err := object.New(startupCtx, cfg)
 	if err != nil {
 		_ = closeAll()
 		return nil, nil, fmt.Errorf("open object store: %w", err)
 	}
 	clamav := validate.NewClamAV(cfg.ClamAVAddress, 30*time.Second)
-	if err := clamav.Ping(ctx); err != nil {
+	if err := clamav.Ping(startupCtx); err != nil {
 		_ = closeAll()
 		return nil, nil, fmt.Errorf("health check ClamAV: %w", err)
 	}
-	sources, err := deps.LoadSources(cfg.SourcesPath)
+	sources, err := loadSources(startupCtx, deps.LoadSources, cfg.SourcesPath)
 	if err != nil {
 		_ = closeAll()
 		return nil, nil, fmt.Errorf("load source configuration: %w", err)
 	}
 	if needsBrowser(sources) {
-		if err := deps.BrowserHealth(ctx); err != nil {
+		if err := deps.BrowserHealth(startupCtx); err != nil {
 			_ = closeAll()
 			return nil, nil, fmt.Errorf("health check Chromium: %w", err)
 		}
 	}
 	logger := NewLogger(os.Stderr)
-	fetcher := fetch.New(cfg, fetch.WithLogger(logger))
+	var fetcher ir.Fetcher = fetch.New(cfg, fetch.WithLogger(logger))
+	if deps.Fetcher != nil {
+		fetcher = deps.Fetcher
+	}
+	renderer := deps.Renderer
+	if renderer == nil {
+		renderer = ir.ChromedpRenderer{Timeout: 30 * time.Second}
+	}
+	disclosureBrowser := deps.DisclosureBrowser
+	if disclosureBrowser == nil {
+		disclosureBrowser = hose.ChromedpBrowser{Timeout: 30 * time.Second, MaxPages: 100}
+	}
 	validator := validate.New(cfg.MaxDocumentBytes, validate.NewClamAV(cfg.ClamAVAddress, 30*time.Second))
 	registry, err := composition.NewRegistry(composition.Dependencies{
 		Fetcher:           fetcher,
-		Renderer:          ir.ChromedpRenderer{Timeout: 30 * time.Second},
-		DisclosureBrowser: hose.ChromedpBrowser{Timeout: 30 * time.Second, MaxPages: 100},
+		Renderer:          renderer,
+		DisclosureBrowser: disclosureBrowser,
 		Logger:            logger,
 	})
 	if err != nil {
@@ -208,6 +245,10 @@ func BuildWithDependencies(ctx context.Context, cfg config.Config, deps BuildDep
 		}
 	}
 	repo := postgres.New(pool)
+	if err := repo.SyncSources(startupCtx, sources, time.Now().UTC()); err != nil {
+		_ = closeAll()
+		return nil, nil, fmt.Errorf("synchronize source configuration: %w", err)
+	}
 	collector := collect.New(repo, registry, classify.New(), validator, objects, logger)
 	app := &App{
 		Universe:   universe.New(fetcher, validator, objects, repo),
@@ -232,6 +273,13 @@ func BuildWithDependencies(ctx context.Context, cfg config.Config, deps BuildDep
 		errs = append(errs, closeAll())
 		return errors.Join(errs...)
 	}}).Close, nil
+}
+
+func startupContext(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout <= 0 {
+		timeout = defaultStartupTimeout
+	}
+	return context.WithTimeout(parent, timeout)
 }
 
 func defaultBrowserHealth(ctx context.Context) error {

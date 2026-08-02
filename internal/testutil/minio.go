@@ -12,9 +12,15 @@ import (
 	"github.com/minio/minio-go/v7/pkg/credentials"
 	"github.com/testcontainers/testcontainers-go"
 	tcminio "github.com/testcontainers/testcontainers-go/modules/minio"
+	"trading-analyze/internal/config"
 )
 
 func NewMinIO(t *testing.T) (*minio.Client, string) {
+	cfg, client := NewMinIOWithConfig(t)
+	return client, cfg.MinIOEndpoint
+}
+
+func NewMinIOWithConfig(t *testing.T) (config.Config, *minio.Client) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -48,5 +54,5 @@ func NewMinIO(t *testing.T) (*minio.Client, string) {
 	if err != nil {
 		t.Fatal(fmt.Errorf("create MinIO client: %w", err))
 	}
-	return client, endpoint
+	return config.Config{MinIOEndpoint: endpoint, MinIOAccessKey: container.Username, MinIOSecretKey: container.Password}, client
 }

@@ -2,19 +2,16 @@ package integration
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"net/http"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
 
-	"trading-analyze/internal/adapters"
-	"trading-analyze/internal/adapters/composition"
-	"trading-analyze/internal/adapters/hose"
-	"trading-analyze/internal/adapters/ir"
-	"trading-analyze/internal/classify"
+	"trading-analyze/internal/app"
 	"trading-analyze/internal/collect"
-	"trading-analyze/internal/config"
 	"trading-analyze/internal/domain"
 	"trading-analyze/internal/fetch"
 	"trading-analyze/internal/store/object"
@@ -26,44 +23,131 @@ import (
 )
 
 func TestArchiveEndToEndIsIdempotentAndAuditable(t *testing.T) {
-	env := startArchiveEnvironment(t)
 	source := StartFirstPartyFixtureServer(t, []FixturePublication{
 		{Title: "BCTC hop nhat Quy 1 nam 2025", Path: "/hpg-q1-2025-vi.pdf", Bytes: []byte("%PDF-1.7 q1 vi")},
 		{Title: "BCTC hop nhat Quy 1 nam 2025 English", Path: "/hpg-q1-2025-en.pdf", Bytes: []byte("%PDF-1.7 q1 en")},
 		{Title: "Dinh chinh BCTC hop nhat Quy 1 nam 2025", Path: "/hpg-q1-2025-correction.pdf", Bytes: []byte("%PDF-1.7 q1 corrected")},
 	})
-	fixtureSource := env.addSource(t, "fixture-ir", source.Server.URL+"/reports")
-	first := env.run(t, fixtureSource)
-	second := env.run(t, fixtureSource)
-	if first.Verified != 3 || first.NewObjects != 3 || first.NewPublications != 3 {
-		t.Fatalf("first run: %+v", first)
+	env := startArchiveEnvironment(t, source)
+	if err := env.app.Operations.CollectIssuer(context.Background(), "HPG", time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), false); err != nil {
+		t.Fatal(err)
 	}
-	if second.NewObjects != 0 || second.NewPublications != 0 {
-		t.Fatalf("second run not idempotent: %+v", second)
+	if err := env.app.Operations.Backfill(context.Background(), 2, false); err != nil {
+		t.Fatal(err)
 	}
-	assertCounts(t, env.db, map[string]int{"financial_reports": 1, "report_revisions": 2, "stored_objects": 3, "documents": 3, "publications": 3})
+	assertCounts(t, env.db, map[string]int{"financial_reports": 1, "report_revisions": 2, "stored_objects": 3, "documents": 3, "publications": 6})
 	assertLanguagesLinkedToReport(t, env.db, env.issuer.ID)
 	assertRevisionChain(t, env.db, env.issuer.ID)
 	assertAllObjectsExist(t, env.db, env.store)
-
-	duplicateSource := env.addSource(t, "fixture-hose", source.Server.URL+"/reports")
-	duplicate := env.run(t, duplicateSource)
-	if duplicate.NewObjects != 0 || duplicate.NewPublications != 3 {
-		t.Fatalf("same bytes from second source: %+v", duplicate)
+	if err := env.app.Operations.CollectIssuer(context.Background(), "HPG", time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), false); err != nil {
+		t.Fatal(err)
 	}
 	assertCounts(t, env.db, map[string]int{"stored_objects": 3, "documents": 3, "publications": 6})
 }
 
-type archiveEnvironment struct {
-	db        *pgxpool.Pool
-	issuer    domain.Issuer
-	store     *object.Store
-	collector *collect.Service
-	repo      *postgres.Repository
-	clam      *testutil.ClamAVServer
+func TestEnglishOnlyReportCreatesMissingVietnameseGap(t *testing.T) {
+	fixture := StartFirstPartyFixtureServer(t, []FixturePublication{{Title: "Consolidated financial statements annual 2025 audited", Path: "/annual.pdf", Bytes: []byte("%PDF-1.7 annual english")}})
+	env := startArchiveEnvironment(t, fixture)
+	if err := env.app.Operations.CollectIssuer(context.Background(), "HPG", time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.app.Operations.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	assertCoverageReason(t, env.db, domain.GapMissingVietnameseDocument)
 }
 
-func startArchiveEnvironment(t *testing.T) *archiveEnvironment {
+func TestInvalidHTMLCreatesNoDocumentAndReviewCase(t *testing.T) {
+	fixture := StartFirstPartyFixtureServer(t, []FixturePublication{{Title: "BCTC hop nhat Quy 1 nam 2025", Path: "/invalid.pdf", Bytes: []byte("<html>not a PDF</html>")}})
+	env := startArchiveEnvironment(t, fixture)
+	if err := env.app.Operations.CollectIssuer(context.Background(), "HPG", time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), false); err != nil {
+		t.Fatal(err)
+	}
+	assertCounts(t, env.db, map[string]int{"documents": 0, "review_cases": 1})
+	assertReviewKind(t, env.db, domain.ReviewInvalidDocument, 1)
+}
+
+func TestBlockedArtifactCreatesExactlyOneSourceReviewCase(t *testing.T) {
+	fixture := StartFirstPartyFixtureServer(t, []FixturePublication{{Title: "BCTC hop nhat Quy 1 nam 2025", Path: "/blocked.pdf", StatusCode: 403, Bytes: []byte("blocked")}})
+	env := startArchiveEnvironment(t, fixture)
+	if err := env.app.Operations.CollectIssuer(context.Background(), "HPG", time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), false); err != nil {
+		t.Fatal(err)
+	}
+	assertReviewKind(t, env.db, domain.ReviewAccessBlocked, 1)
+	assertCounts(t, env.db, map[string]int{"review_cases": 1, "documents": 0})
+}
+
+func TestNoncanonicalSnapshotBlocksCollectionWithoutOverride(t *testing.T) {
+	fixture := StartFirstPartyFixtureServer(t, []FixturePublication{{Title: "BCTC hop nhat Quy 1 nam 2025", Path: "/report.pdf", Bytes: []byte("%PDF-1.7 report")}})
+	env := startArchiveEnvironmentWithCanonical(t, fixture, false)
+	err := env.app.Operations.CollectIssuer(context.Background(), "HPG", time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), false)
+	if !errors.Is(err, app.ErrNonCanonicalSnapshot) {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestQ4AndAuditedAnnualRemainSeparateReports(t *testing.T) {
+	fixture := StartFirstPartyFixtureServer(t, []FixturePublication{
+		{Title: "BCTC hop nhat Quy 4 nam 2025", Path: "/q4.pdf", Bytes: []byte("%PDF-1.7 q4")},
+		{Title: "Bao cao tai chinh hop nhat nam 2025 da kiem toan", Path: "/annual.pdf", Bytes: []byte("%PDF-1.7 annual")},
+	})
+	env := startArchiveEnvironment(t, fixture)
+	if err := env.app.Operations.CollectIssuer(context.Background(), "HPG", time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), false); err != nil {
+		t.Fatal(err)
+	}
+	assertCounts(t, env.db, map[string]int{"financial_reports": 2})
+}
+
+func TestReconcileDetectsOrphanWithoutDeletingImmutableObject(t *testing.T) {
+	fixture := StartFirstPartyFixtureServer(t, nil)
+	env := startArchiveEnvironment(t, fixture)
+	payload := []byte("%PDF-1.7 orphan")
+	sum := sha256.Sum256(payload)
+	sha := hex.EncodeToString(sum[:])
+	if _, err := env.store.PutVerified(context.Background(), validate.Result{SHA256: sha, MediaType: "application/pdf", ByteLength: int64(len(payload)), Bytes: payload}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.app.Operations.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	assertReviewKind(t, env.db, domain.ReviewInvalidDocument, 1)
+	if ok, err := env.store.Exists(context.Background(), env.store.VerifiedBucket(), object.VerifiedKey(sha)); err != nil || !ok {
+		t.Fatalf("orphan object exists=%v err=%v", ok, err)
+	}
+}
+
+func TestBackfillCursorResumesNextUnfinishedWindow(t *testing.T) {
+	fixture := StartFirstPartyFixtureServer(t, []FixturePublication{{Title: "BCTC hop nhat Quy 1 nam 2025", Path: "/report.pdf", Bytes: []byte("%PDF-1.7 report")}})
+	env := startArchiveEnvironment(t, fixture)
+	windows := collect.BackfillWindows(time.Now().UTC(), 2)
+	if err := env.repo.SaveBackfillCursor(context.Background(), "fixture-hose", env.issuer.ID, windows[1].From); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.app.Operations.Backfill(context.Background(), 2, false); err != nil {
+		t.Fatal(err)
+	}
+	var runs int
+	if err := env.db.QueryRow(context.Background(), "SELECT count(*) FROM collection_runs WHERE source_id='fixture-hose' AND issuer_id=$1", env.issuer.ID).Scan(&runs); err != nil {
+		t.Fatal(err)
+	}
+	if runs != 1 {
+		t.Fatalf("HOSE runs = %d, want one resumed window", runs)
+	}
+}
+
+type archiveEnvironment struct {
+	db     *pgxpool.Pool
+	issuer domain.Issuer
+	store  *object.Store
+	app    *app.App
+	repo   *postgres.Repository
+}
+
+func startArchiveEnvironment(t *testing.T, fixture FixtureSource) *archiveEnvironment {
+	return startArchiveEnvironmentWithCanonical(t, fixture, true)
+}
+
+func startArchiveEnvironmentWithCanonical(t *testing.T, fixture FixtureSource, canonical bool) *archiveEnvironment {
 	t.Helper()
 	db := testutil.NewPostgres(t)
 	t.Cleanup(db.Close)
@@ -71,62 +155,69 @@ func startArchiveEnvironment(t *testing.T) *archiveEnvironment {
 	if err := postgres.Migrate(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	client, _ := testutil.NewMinIO(t)
+	minioCfg, client := testutil.NewMinIOWithConfig(t)
 	suffix := strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-"))
-	store, err := object.NewWithClient(ctx, client, "verified-"+suffix, "quarantine-"+suffix)
-	if err != nil {
-		t.Fatal(err)
-	}
 	clam := testutil.NewClamAV(t)
-	cfg := config.Config{CrawlerContact: "integration@example.invalid", PerHostRPS: 1000, PerHostConcurrency: 2, MaxDocumentBytes: 1 << 20}
-	fetcher := fetch.New(cfg, fetch.WithHTTPClient(http.DefaultClient), fetch.WithRobotsDisabled(), fetch.WithMaxAttempts(1))
-	registry, err := composition.NewRegistry(composition.Dependencies{Fetcher: fetcher, Renderer: staticRenderer{}, DisclosureBrowser: staticDisclosureBrowser{}})
-	if err != nil {
-		t.Fatal(err)
-	}
 	repo := postgres.New(db)
-	validator := validate.New(1<<20, validate.NewClamAV(clam.Address(), time.Second))
-	collector := collect.New(repo, registry, classify.New(), validator, store)
 	issuer, err := repo.UpsertIssuer(ctx, domain.Issuer{LegalName: "Hoa Phat Group", Ticker: "HPG"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &archiveEnvironment{db: db, issuer: issuer, store: store, collector: collector, repo: repo, clam: clam}
-}
-
-func (e *archiveEnvironment) addSource(t *testing.T, id, seed string) domain.Source {
-	t.Helper()
-	source, err := e.repo.UpsertSource(context.Background(), domain.Source{ID: id, IssuerID: e.issuer.ID, OwnerKind: domain.SourceIssuerIR, Name: id, SeedURL: seed, AdapterKind: domain.AdapterHTML, Cadence: "weekly", AllowedArtifactHosts: []string{"127.0.0.1"}, Enabled: true})
+	minioCfg.DatabaseURL = db.Config().ConnString()
+	minioCfg.CrawlerContact = "integration@example.invalid"
+	minioCfg.PerHostRPS, minioCfg.PerHostConcurrency = 1, 1
+	minioCfg.MaxDocumentBytes = 1 << 20
+	minioCfg.VerifiedBucket, minioCfg.QuarantineBucket = "verified-"+suffix, "quarantine-"+suffix
+	minioCfg.ClamAVAddress = clam.Address()
+	sources := []domain.Source{
+		{ID: "fixture-ir", Ticker: "HPG", OwnerKind: domain.SourceIssuerIR, Name: "Fixture issuer IR", SeedURL: fixture.Server.URL + "/reports", AdapterKind: domain.AdapterHTML, Cadence: "weekly", AllowedArtifactHosts: []string{"127.0.0.1"}, Enabled: true},
+		{ID: "fixture-hose", OwnerKind: domain.SourceExchange, Name: "Fixture HOSE", SeedURL: fixture.Server.URL + "/hose", AdapterKind: domain.AdapterHOSEDisclosures, Cadence: "daily", AllowedArtifactHosts: []string{"127.0.0.1"}, Enabled: true},
+	}
+	fetcher := fetch.New(minioCfg, fetch.WithHTTPClient(http.DefaultClient))
+	application, closeApp, err := app.BuildWithDependencies(ctx, minioCfg, app.BuildDependencies{
+		Fetcher: fetcher, BrowserHealth: func(context.Context) error { return nil },
+		LoadSources:       func(string) ([]domain.Source, error) { return sources, nil },
+		DisclosureBrowser: fixtureDisclosureBrowser{Publications: fixture.Publications},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return source
-}
-
-func (e *archiveEnvironment) run(t *testing.T, source domain.Source) domain.RunSummary {
-	t.Helper()
-	summary, err := e.collector.Run(context.Background(), source, e.issuer, adapters.DateWindow{From: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), To: time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC)})
+	t.Cleanup(func() {
+		if err := closeApp(); err != nil {
+			t.Errorf("close app: %v", err)
+		}
+	})
+	if _, err := repo.CreateUniverseSnapshot(ctx, domain.UniverseSnapshot{Name: "VN30", AnnouncedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), EffectiveFrom: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), EvidenceURL: "https://hose.example/evidence.pdf", EvidenceSHA256: strings.Repeat("a", 64), Canonical: canonical, Members: []domain.Issuer{issuer}}); err != nil {
+		t.Fatal(err)
+	}
+	store, err := object.NewWithClient(ctx, client, minioCfg.VerifiedBucket, minioCfg.QuarantineBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return summary
+	return &archiveEnvironment{db: db, issuer: issuer, store: store, app: application, repo: repo}
 }
 
-type staticRenderer struct{}
-
-func (staticRenderer) HTML(context.Context, string) (string, error) { return "", nil }
-func (staticRenderer) CaptureJSON(context.Context, string, *regexp.Regexp) ([][]byte, error) {
-	return nil, nil
+func assertReviewKind(t *testing.T, db *pgxpool.Pool, kind domain.ReviewKind, want int) {
+	t.Helper()
+	var got int
+	if err := db.QueryRow(context.Background(), "SELECT count(*) FROM review_cases WHERE kind=$1", kind).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("review kind %q count = %d, want %d", kind, got, want)
+	}
 }
 
-type staticDisclosureBrowser struct{}
-
-func (staticDisclosureBrowser) Search(context.Context, string, string, adapters.DateWindow, *regexp.Regexp) ([][]byte, error) {
-	return nil, nil
+func assertCoverageReason(t *testing.T, db *pgxpool.Pool, reason domain.GapReason) {
+	t.Helper()
+	var got int
+	if err := db.QueryRow(context.Background(), "SELECT count(*) FROM coverage_gaps WHERE reason=$1", reason).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got == 0 {
+		t.Fatalf("coverage reason %q not found", reason)
+	}
 }
-
-var _ ir.Renderer = staticRenderer{}
-var _ hose.DisclosureBrowser = staticDisclosureBrowser{}
 
 func assertCounts(t *testing.T, db *pgxpool.Pool, expected map[string]int) {
 	t.Helper()

@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"time"
 )
 
 type Config struct {
@@ -19,6 +20,7 @@ type Config struct {
 	SourcesPath        string
 	VerifiedBucket     string
 	QuarantineBucket   string
+	StartupTimeout     time.Duration
 }
 
 func Load() (Config, error) {

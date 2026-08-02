@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,6 +15,7 @@ import (
 var (
 	ErrCleanRunNotRetryable  = errors.New("clean succeeded collection run is not retryable")
 	ErrReviewAlreadyResolved = errors.New("review case is already resolved")
+	ErrSourceIssuerMapping   = errors.New("source ticker does not resolve to one active issuer")
 )
 
 type ReviewFilter struct {
@@ -90,7 +92,7 @@ func (r *Repository) ActiveSnapshot(ctx context.Context, asOf time.Time) (domain
 }
 
 func (r *Repository) DueSources(ctx context.Context, now time.Time) ([]domain.Source, error) {
-	rows, err := r.pool.Query(ctx, `SELECT s.id, COALESCE(s.issuer_id::text, ''), s.owner_kind, s.name, s.seed_url, s.adapter_kind, s.cadence, s.allowed_artifact_hosts, s.enabled, COALESCE(x.value, '') FROM sources s LEFT JOIN LATERAL (SELECT value FROM issuer_identifiers WHERE issuer_id=s.issuer_id AND kind='ticker' AND valid_from <= $1::date AND (valid_to IS NULL OR valid_to >= $1::date) ORDER BY valid_from DESC LIMIT 1) x ON true LEFT JOIN LATERAL (SELECT finished_at FROM collection_runs WHERE source_id=s.id AND status='succeeded' ORDER BY finished_at DESC LIMIT 1) last ON true WHERE s.enabled AND (s.owner_kind='exchange' OR last.finished_at IS NULL OR (s.owner_kind='issuer_ir' AND last.finished_at < $2 - interval '7 days')) ORDER BY s.id`, now.UTC().Format("2006-01-02"), now.UTC())
+	rows, err := r.pool.Query(ctx, `SELECT s.id, COALESCE(s.issuer_id::text, ''), s.owner_kind, s.name, s.seed_url, s.adapter_kind, s.cadence, s.allowed_artifact_hosts, s.enabled, COALESCE(NULLIF(s.ticker_hint, ''), x.value, '') FROM sources s LEFT JOIN LATERAL (SELECT value FROM issuer_identifiers WHERE issuer_id=s.issuer_id AND kind='ticker' AND valid_from <= $1::date AND (valid_to IS NULL OR valid_to >= $1::date) ORDER BY valid_from DESC LIMIT 1) x ON true LEFT JOIN LATERAL (SELECT finished_at FROM collection_runs WHERE source_id=s.id AND status='succeeded' ORDER BY finished_at DESC LIMIT 1) last ON true WHERE s.enabled AND (s.owner_kind='exchange' OR last.finished_at IS NULL OR (s.owner_kind='issuer_ir' AND last.finished_at < $2 - interval '7 days')) ORDER BY s.id`, now.UTC().Format("2006-01-02"), now.UTC())
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +109,7 @@ func (r *Repository) DueSources(ctx context.Context, now time.Time) ([]domain.So
 }
 
 func (r *Repository) AllSources(ctx context.Context, now time.Time) ([]domain.Source, error) {
-	rows, err := r.pool.Query(ctx, `SELECT s.id, COALESCE(s.issuer_id::text, ''), s.owner_kind, s.name, s.seed_url, s.adapter_kind, s.cadence, s.allowed_artifact_hosts, s.enabled, COALESCE(x.value, '') FROM sources s LEFT JOIN LATERAL (SELECT value FROM issuer_identifiers WHERE issuer_id=s.issuer_id AND kind='ticker' AND valid_from <= $1::date AND (valid_to IS NULL OR valid_to >= $1::date) ORDER BY valid_from DESC LIMIT 1) x ON true WHERE s.enabled ORDER BY s.id`, now.UTC().Format("2006-01-02"))
+	rows, err := r.pool.Query(ctx, `SELECT s.id, COALESCE(s.issuer_id::text, ''), s.owner_kind, s.name, s.seed_url, s.adapter_kind, s.cadence, s.allowed_artifact_hosts, s.enabled, COALESCE(NULLIF(s.ticker_hint, ''), x.value, '') FROM sources s LEFT JOIN LATERAL (SELECT value FROM issuer_identifiers WHERE issuer_id=s.issuer_id AND kind='ticker' AND valid_from <= $1::date AND (valid_to IS NULL OR valid_to >= $1::date) ORDER BY valid_from DESC LIMIT 1) x ON true WHERE s.enabled ORDER BY s.id`, now.UTC().Format("2006-01-02"))
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +137,46 @@ func (r *Repository) SourceIssuer(ctx context.Context, source domain.Source, asO
 	if source.IssuerID != "" {
 		return scanIssuer(r.pool.QueryRow(ctx, `SELECT id, legal_name, fiscal_year_end_month, fiscal_year_end_day, expected_scopes FROM issuers WHERE id=$1`, source.IssuerID))
 	}
-	return r.IssuerAt(ctx, source.Ticker, asOf)
+	ticker := strings.ToUpper(strings.TrimSpace(source.Ticker))
+	if ticker == "" {
+		return domain.Issuer{}, fmt.Errorf("%w: source %s has no ticker hint", ErrSourceIssuerMapping, source.ID)
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return domain.Issuer{}, err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockEvidence(ctx, tx); err != nil {
+		return domain.Issuer{}, err
+	}
+	rows, err := tx.Query(ctx, `SELECT i.id, i.legal_name, i.fiscal_year_end_month, i.fiscal_year_end_day, i.expected_scopes FROM issuers i JOIN issuer_identifiers x ON x.issuer_id=i.id WHERE x.kind='ticker' AND upper(trim(x.value))=$1 AND x.valid_from <= $2::date AND (x.valid_to IS NULL OR x.valid_to >= $2::date) ORDER BY i.id`, ticker, asOf.UTC().Format("2006-01-02"))
+	if err != nil {
+		return domain.Issuer{}, err
+	}
+	var matches []domain.Issuer
+	for rows.Next() {
+		issuer, scanErr := scanIssuer(rows)
+		if scanErr != nil {
+			rows.Close()
+			return domain.Issuer{}, scanErr
+		}
+		matches = append(matches, issuer)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return domain.Issuer{}, err
+	}
+	rows.Close()
+	if len(matches) != 1 {
+		return domain.Issuer{}, fmt.Errorf("%w: source %s ticker %s matched %d issuers", ErrSourceIssuerMapping, source.ID, ticker, len(matches))
+	}
+	if _, err := tx.Exec(ctx, "UPDATE sources SET issuer_id=$2, ticker_hint=$3 WHERE id=$1", source.ID, matches[0].ID, ticker); err != nil {
+		return domain.Issuer{}, fmt.Errorf("persist source %s issuer mapping: %w", source.ID, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.Issuer{}, err
+	}
+	return matches[0], nil
 }
 
 func (r *Repository) LastSuccessfulRun(ctx context.Context, sourceID, issuerID string) (time.Time, error) {

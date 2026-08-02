@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"trading-analyze/internal/adapters"
@@ -157,14 +158,38 @@ func (r *Repository) UpsertSource(ctx context.Context, source domain.Source) (do
 	return out, nil
 }
 
+func (r *Repository) SyncSources(ctx context.Context, sources []domain.Source, _ time.Time) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockEvidence(ctx, tx); err != nil {
+		return err
+	}
+	ids := make([]string, 0, len(sources))
+	for _, source := range sources {
+		ids = append(ids, source.ID)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE sources SET enabled=false WHERE NOT (id = ANY($1::text[]))`, ids); err != nil {
+		return fmt.Errorf("disable removed sources: %w", err)
+	}
+	for _, source := range sources {
+		if _, err := upsertSourceTx(ctx, tx, source); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
 func upsertSourceTx(ctx context.Context, tx pgx.Tx, source domain.Source) (domain.Source, error) {
-	row := tx.QueryRow(ctx, `INSERT INTO sources (id, issuer_id, owner_kind, name, seed_url, adapter_kind, cadence, allowed_artifact_hosts, enabled)
-VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9)
-ON CONFLICT (id) DO UPDATE SET issuer_id=EXCLUDED.issuer_id, owner_kind=EXCLUDED.owner_kind, name=EXCLUDED.name, seed_url=EXCLUDED.seed_url,
-adapter_kind=EXCLUDED.adapter_kind, cadence=EXCLUDED.cadence, allowed_artifact_hosts=EXCLUDED.allowed_artifact_hosts, enabled=EXCLUDED.enabled
-RETURNING id, COALESCE(issuer_id::text, ''), owner_kind, name, seed_url, adapter_kind, cadence, allowed_artifact_hosts, enabled`, source.ID, uuidArg(source.IssuerID), source.OwnerKind, source.Name, source.SeedURL, source.AdapterKind, source.Cadence, source.AllowedArtifactHosts, source.Enabled)
+	row := tx.QueryRow(ctx, `INSERT INTO sources (id, issuer_id, ticker_hint, owner_kind, name, seed_url, adapter_kind, cadence, allowed_artifact_hosts, enabled)
+VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10)
+ON CONFLICT (id) DO UPDATE SET issuer_id=COALESCE(EXCLUDED.issuer_id, sources.issuer_id), owner_kind=EXCLUDED.owner_kind, name=EXCLUDED.name, seed_url=EXCLUDED.seed_url,
+adapter_kind=EXCLUDED.adapter_kind, cadence=EXCLUDED.cadence, allowed_artifact_hosts=EXCLUDED.allowed_artifact_hosts, enabled=EXCLUDED.enabled, ticker_hint=EXCLUDED.ticker_hint
+RETURNING id, COALESCE(issuer_id::text, ''), ticker_hint, owner_kind, name, seed_url, adapter_kind, cadence, allowed_artifact_hosts, enabled`, source.ID, uuidArg(source.IssuerID), strings.ToUpper(strings.TrimSpace(source.Ticker)), source.OwnerKind, source.Name, source.SeedURL, source.AdapterKind, source.Cadence, source.AllowedArtifactHosts, source.Enabled)
 	var out domain.Source
-	if err := row.Scan(&out.ID, &out.IssuerID, &out.OwnerKind, &out.Name, &out.SeedURL, &out.AdapterKind, &out.Cadence, &out.AllowedArtifactHosts, &out.Enabled); err != nil {
+	if err := row.Scan(&out.ID, &out.IssuerID, &out.Ticker, &out.OwnerKind, &out.Name, &out.SeedURL, &out.AdapterKind, &out.Cadence, &out.AllowedArtifactHosts, &out.Enabled); err != nil {
 		return out, fmt.Errorf("upsert source: %w", err)
 	}
 	out.Ticker = source.Ticker
@@ -533,6 +558,21 @@ func (r *Repository) CreateRevision(ctx context.Context, revision domain.ReportR
 }
 
 func createRevisionTx(ctx context.Context, tx pgx.Tx, revision domain.ReportRevision) (domain.ReportRevision, error) {
+	if revision.RevisionKind == domain.RevisionOriginal || (revision.RevisionKind == domain.RevisionCorrection && revision.SupersedesRevisionID != "") {
+		query := `SELECT id, financial_report_id, revision_kind, published_at, COALESCE(supersedes_revision_id::text, '') FROM report_revisions WHERE financial_report_id=$1 AND revision_kind=$2`
+		args := []any{revision.FinancialReportID, revision.RevisionKind}
+		if revision.RevisionKind == domain.RevisionCorrection {
+			query += ` AND supersedes_revision_id=$3`
+			args = append(args, revision.SupersedesRevisionID)
+		}
+		query += ` ORDER BY published_at DESC NULLS LAST, id DESC LIMIT 1`
+		var existing domain.ReportRevision
+		if err := tx.QueryRow(ctx, query, args...).Scan(&existing.ID, &existing.FinancialReportID, &existing.RevisionKind, &existing.PublishedAt, &existing.SupersedesRevisionID); err == nil {
+			return existing, nil
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return domain.ReportRevision{}, fmt.Errorf("find existing report revision: %w", err)
+		}
+	}
 	row := tx.QueryRow(ctx, `INSERT INTO report_revisions (id, financial_report_id, revision_kind, published_at, supersedes_revision_id)
 VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5::uuid)
 ON CONFLICT (financial_report_id, revision_kind, (COALESCE(published_at, '-infinity'::timestamptz))) DO UPDATE SET supersedes_revision_id=EXCLUDED.supersedes_revision_id

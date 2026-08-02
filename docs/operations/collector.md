@@ -6,6 +6,7 @@ This runbook describes the development snapshot workflow. The development snapsh
 
 ```bash
 cp .env.example .env
+set -a; . ./.env; set +a
 docker compose up -d postgres minio clamav
 go run ./cmd/collector universe sync --file configs/universe/vn30-development.yaml --allow-noncanonical
 go run ./cmd/collector status
@@ -51,6 +52,25 @@ Retry only failed or partial runs. A clean successful run is deliberately not re
 ## Backups
 
 Back up PostgreSQL with `pg_dump` to an operator-controlled backup path, and back up both MinIO buckets with `mc mirror` or an equivalent object-store backup tool. Record the dump/object backup timestamps and SHA-256 values together. Restore PostgreSQL first, restore MinIO objects second, then run `collector reconcile` before resuming collection. Never overwrite or delete immutable verified objects as part of a restore.
+
+Concrete development backup and restore commands:
+
+```bash
+set -a; . ./.env; set +a
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+mkdir -p "backups/postgres/$stamp" "backups/minio/$stamp"
+pg_dump --format=custom --file="backups/postgres/$stamp/collector.dump" "$DATABASE_URL"
+sha256sum "backups/postgres/$stamp/collector.dump" > "backups/postgres/$stamp/SHA256SUMS"
+mc alias set collector "http://$MINIO_ENDPOINT" "$MINIO_ACCESS_KEY" "$MINIO_SECRET_KEY"
+mc mirror --overwrite "collector/$MINIO_VERIFIED_BUCKET" "backups/minio/$stamp/verified"
+mc mirror --overwrite "collector/$MINIO_QUARANTINE_BUCKET" "backups/minio/$stamp/quarantine"
+pg_restore --clean --if-exists --dbname="$DATABASE_URL" "backups/postgres/$stamp/collector.dump"
+sha256sum --check "backups/postgres/$stamp/SHA256SUMS"
+mc mirror --overwrite "backups/minio/$stamp/verified" "collector/$MINIO_VERIFIED_BUCKET"
+mc mirror --overwrite "backups/minio/$stamp/quarantine" "collector/$MINIO_QUARANTINE_BUCKET"
+go run ./cmd/collector reconcile
+go run ./cmd/collector status --json
+```
 
 ## Production Checklist
 
