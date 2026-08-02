@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"trading-analyze/internal/app"
 	"trading-analyze/internal/config"
@@ -53,6 +54,37 @@ func TestReviewResolveRejectsOversizedJSON(t *testing.T) {
 	}
 }
 
+func TestStatusCommandInvokesInjectedOperation(t *testing.T) {
+	ops := &fakeCLIOperations{status: app.Status{Sources: 2}}
+	root := NewRootWithApp(config.Config{}, func(context.Context, config.Config) (*app.App, func() error, error) {
+		return &app.App{Operations: ops}, func() error { return nil }, nil
+	})
+	root.SetArgs([]string{"status", "--json"})
+	var output strings.Builder
+	root.SetOut(&output)
+	root.SetErr(&output)
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !ops.statusCalled || !strings.Contains(output.String(), `"sources":2`) {
+		t.Fatalf("called=%v output=%s", ops.statusCalled, output.String())
+	}
+}
+
+func TestReviewListPassesSourceAndTickerFilters(t *testing.T) {
+	ops := &fakeCLIOperations{}
+	root := NewRootWithApp(config.Config{}, func(context.Context, config.Config) (*app.App, func() error, error) {
+		return &app.App{Operations: ops}, func() error { return nil }, nil
+	})
+	root.SetArgs([]string{"review", "list", "--source", "hose", "--ticker", "HPG"})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if ops.filter.SourceID != "hose" || ops.filter.Ticker != "HPG" {
+		t.Fatalf("filter=%+v", ops.filter)
+	}
+}
+
 func writeTemp(t *testing.T, contents string) string {
 	t.Helper()
 	file, err := os.CreateTemp(t.TempDir(), "resolution-*.json")
@@ -71,6 +103,28 @@ func writeTemp(t *testing.T, contents string) string {
 func testApp() *app.App {
 	return &app.App{}
 }
+
+type fakeCLIOperations struct {
+	status       app.Status
+	statusCalled bool
+	filter       app.ReviewFilter
+}
+
+func (f *fakeCLIOperations) Incremental(context.Context, bool) error                      { return nil }
+func (f *fakeCLIOperations) IncrementalIssuerIR(context.Context, bool) error              { return nil }
+func (f *fakeCLIOperations) Backfill(context.Context, int, bool) error                    { return nil }
+func (f *fakeCLIOperations) CollectIssuer(context.Context, string, time.Time, bool) error { return nil }
+func (f *fakeCLIOperations) Status(context.Context) (app.Status, error) {
+	f.statusCalled = true
+	return f.status, nil
+}
+func (f *fakeCLIOperations) ListReviews(_ context.Context, filter app.ReviewFilter) ([]domain.ReviewCase, error) {
+	f.filter = filter
+	return nil, nil
+}
+func (f *fakeCLIOperations) ResolveReview(context.Context, string, map[string]any) error { return nil }
+func (f *fakeCLIOperations) Retry(context.Context, string) error                         { return nil }
+func (f *fakeCLIOperations) Reconcile(context.Context) error                             { return nil }
 
 var _ = json.Valid
 var _ = errors.Is

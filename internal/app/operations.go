@@ -1,0 +1,315 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"trading-analyze/internal/adapters"
+	"trading-analyze/internal/collect"
+	"trading-analyze/internal/coverage"
+	"trading-analyze/internal/domain"
+	"trading-analyze/internal/store/object"
+)
+
+var ErrNonCanonicalSnapshot = collect.ErrNonCanonicalSnapshot
+
+type RunOptions = collect.RunOptions
+
+type Clock interface{ Now() time.Time }
+type Collector interface {
+	RunForSnapshot(context.Context, domain.UniverseSnapshot, domain.Source, domain.Issuer, adapters.DateWindow, collect.RunOptions) (domain.RunSummary, error)
+}
+type CoverageRunner interface {
+	Reconcile(context.Context, string, time.Time, int) (coverage.Summary, error)
+}
+type VerifiedObjectLister interface {
+	ListVerified(context.Context, int) ([]object.VerifiedObject, error)
+}
+type SafeOrphanReconciler interface {
+	ReconcileOrphansWithObjects(context.Context, []string) (OrphanSummary, error)
+}
+
+type OperationsRepository interface {
+	ActiveSnapshot(context.Context, time.Time) (domain.UniverseSnapshot, error)
+	DueSources(context.Context, time.Time) ([]domain.Source, error)
+	AllSources(context.Context, time.Time) ([]domain.Source, error)
+	IssuerAt(context.Context, string, time.Time) (domain.Issuer, error)
+	IssuerByID(context.Context, string) (domain.Issuer, error)
+	SourceIssuer(context.Context, domain.Source, time.Time) (domain.Issuer, error)
+	LastSuccessfulRun(context.Context, string, string) (time.Time, error)
+	Run(context.Context, string) (domain.CollectionRun, error)
+	ReviewList(context.Context, ReviewFilter) ([]domain.ReviewCase, error)
+	Resolve(context.Context, string, map[string]any, time.Time) error
+	Status(context.Context) (Status, error)
+	ReconcileOrphans(context.Context) (OrphanSummary, error)
+	BackfillCursor(context.Context, string, string) (time.Time, error)
+	SaveBackfillCursor(context.Context, string, string, time.Time) error
+}
+
+type OrphanSummary struct {
+	MissingObjects   int `json:"missing_objects"`
+	UnadoptedObjects int `json:"unadopted_objects"`
+	Reviews          int `json:"reviews"`
+}
+type OperationsDependencies struct {
+	Repository OperationsRepository
+	Collector  Collector
+	Coverage   CoverageRunner
+	Objects    VerifiedObjectLister
+	Clock      Clock
+	Years      int
+	Logger     *slog.Logger
+}
+
+type OperationsService struct {
+	repo      OperationsRepository
+	collector Collector
+	coverage  CoverageRunner
+	objects   VerifiedObjectLister
+	clock     Clock
+	years     int
+	logger    *slog.Logger
+}
+
+func NewOperations(deps OperationsDependencies) *OperationsService {
+	clock := deps.Clock
+	if clock == nil {
+		clock = wallClock{}
+	}
+	years := deps.Years
+	if years <= 0 {
+		years = 5
+	}
+	logger := deps.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &OperationsService{repo: deps.Repository, collector: deps.Collector, coverage: deps.Coverage, objects: deps.Objects, clock: clock, years: years, logger: logger}
+}
+
+func (s *OperationsService) Incremental(ctx context.Context, allow bool) error {
+	s.logger.Info("incremental collection requested", "allow_noncanonical", allow)
+	return s.incremental(ctx, allow, "")
+}
+
+func (s *OperationsService) IncrementalIssuerIR(ctx context.Context, allow bool) error {
+	return s.incremental(ctx, allow, domain.SourceIssuerIR)
+}
+
+func (s *OperationsService) incremental(ctx context.Context, allow bool, onlyOwner domain.SourceKind) error {
+	now := s.clock.Now()
+	snapshot, err := s.repo.ActiveSnapshot(ctx, now)
+	if err != nil {
+		return err
+	}
+	if err := collect.RequireCanonical(snapshot, allow); err != nil {
+		return err
+	}
+	sources, err := s.repo.DueSources(ctx, now)
+	if err != nil {
+		return err
+	}
+	for _, source := range sources {
+		if !source.Enabled {
+			continue
+		}
+		if onlyOwner != "" && source.OwnerKind != onlyOwner {
+			continue
+		}
+		if source.OwnerKind == domain.SourceExchange {
+			for _, issuer := range snapshot.Members {
+				last, lastErr := s.repo.LastSuccessfulRun(ctx, source.ID, issuer.ID)
+				if lastErr != nil {
+					return lastErr
+				}
+				if !last.IsZero() && now.Before(last.Add(24*time.Hour)) {
+					continue
+				}
+				if err := s.run(ctx, snapshot, source, issuer, adapters.DateWindow{From: now.AddDate(0, 0, -1), To: now}, allow); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		issuer, err := s.repo.SourceIssuer(ctx, source, now)
+		if err != nil {
+			return err
+		}
+		last, lastErr := s.repo.LastSuccessfulRun(ctx, source.ID, issuer.ID)
+		if lastErr != nil {
+			return lastErr
+		}
+		if !last.IsZero() && now.Before(last.Add(7*24*time.Hour)) {
+			continue
+		}
+		if err := s.run(ctx, snapshot, source, issuer, adapters.DateWindow{From: now.AddDate(0, 0, -7), To: now}, allow); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *OperationsService) Backfill(ctx context.Context, years int, allow bool) error {
+	s.logger.Info("backfill collection requested", "years", years, "allow_noncanonical", allow)
+	now := s.clock.Now()
+	snapshot, err := s.repo.ActiveSnapshot(ctx, now)
+	if err != nil {
+		return err
+	}
+	if err := collect.RequireCanonical(snapshot, allow); err != nil {
+		return err
+	}
+	sources, err := s.repo.AllSources(ctx, now)
+	if err != nil {
+		return err
+	}
+	windows := collect.BackfillWindows(now, years)
+	for _, source := range sources {
+		issuers := snapshot.Members
+		if source.OwnerKind != domain.SourceExchange {
+			issuer, sourceErr := s.repo.SourceIssuer(ctx, source, now)
+			if sourceErr != nil {
+				return sourceErr
+			}
+			issuers = []domain.Issuer{issuer}
+		}
+		for _, issuer := range issuers {
+			cursor, cursorErr := s.repo.BackfillCursor(ctx, source.ID, issuer.ID)
+			if cursorErr != nil {
+				return cursorErr
+			}
+			for index, window := range windows {
+				if !cursor.IsZero() && !window.From.Before(cursor) {
+					continue
+				}
+				if err := s.run(ctx, snapshot, source, issuer, adapters.DateWindow(window), allow); err != nil {
+					return err
+				}
+				next := time.Time{}
+				if index+1 < len(windows) {
+					next = windows[index+1].From
+				}
+				if err := s.repo.SaveBackfillCursor(ctx, source.ID, issuer.ID, next); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (s *OperationsService) CollectIssuer(ctx context.Context, ticker string, from time.Time, allow bool) error {
+	now := s.clock.Now()
+	snapshot, err := s.repo.ActiveSnapshot(ctx, from)
+	if err != nil {
+		return err
+	}
+	if err := collect.RequireCanonical(snapshot, allow); err != nil {
+		return err
+	}
+	issuer, err := s.repo.IssuerAt(ctx, strings.ToUpper(strings.TrimSpace(ticker)), from)
+	if err != nil {
+		return err
+	}
+	if err := collect.ValidateIssuerSelection(issuer.Ticker, snapshot.Members); err != nil {
+		return err
+	}
+	sources, err := s.repo.AllSources(ctx, now)
+	if err != nil {
+		return err
+	}
+	for _, source := range sources {
+		if strings.EqualFold(source.Ticker, issuer.Ticker) || source.IssuerID == issuer.ID {
+			return s.run(ctx, snapshot, source, issuer, adapters.DateWindow{From: from, To: now}, allow)
+		}
+	}
+	return fmt.Errorf("source for issuer %q not found", issuer.Ticker)
+}
+
+func (s *OperationsService) Retry(ctx context.Context, id string) error {
+	s.logger.Info("collection retry requested", "run_id", id)
+	run, err := s.repo.Run(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := ValidateRetry(run); err != nil {
+		return err
+	}
+	now := s.clock.Now()
+	snapshot, err := s.repo.ActiveSnapshot(ctx, now)
+	if err != nil {
+		return err
+	}
+	sources, err := s.repo.AllSources(ctx, now)
+	if err != nil {
+		return err
+	}
+	for _, source := range sources {
+		if source.ID != run.SourceID {
+			continue
+		}
+		issuer, issuerErr := s.repo.IssuerByID(ctx, run.IssuerID)
+		if issuerErr != nil {
+			return issuerErr
+		}
+		_, err = s.collector.RunForSnapshot(ctx, snapshot, source, issuer, adapters.DateWindow{From: run.WindowStart, To: run.WindowEnd}, collect.RunOptions{AllowNoncanonical: run.Summary.AllowNoncanonical})
+		return err
+	}
+	return errors.New("source for collection run not found")
+}
+
+func (s *OperationsService) Status(ctx context.Context) (Status, error) { return s.repo.Status(ctx) }
+func (s *OperationsService) ListReviews(ctx context.Context, filter ReviewFilter) ([]domain.ReviewCase, error) {
+	return s.repo.ReviewList(ctx, filter)
+}
+func (s *OperationsService) ResolveReview(ctx context.Context, id string, resolution map[string]any) error {
+	return s.repo.Resolve(ctx, id, resolution, s.clock.Now())
+}
+func (s *OperationsService) Reconcile(ctx context.Context) error {
+	s.logger.Info("reconciliation requested")
+	now := s.clock.Now()
+	snapshot, err := s.repo.ActiveSnapshot(ctx, now)
+	if err != nil {
+		return err
+	}
+	if err := collect.RequireCanonical(snapshot, false); err != nil {
+		return err
+	}
+	if s.coverage == nil {
+		return ErrNotConfigured
+	}
+	if _, err := s.coverage.Reconcile(ctx, snapshot.ID, now, s.years); err != nil {
+		return err
+	}
+	if s.objects != nil {
+		objects, err := s.objects.ListVerified(ctx, 1000)
+		if err != nil {
+			return err
+		}
+		if safe, ok := s.repo.(SafeOrphanReconciler); ok && len(objects) < 1000 {
+			keys := make([]string, len(objects))
+			for i := range objects {
+				keys[i] = objects[i].Key
+			}
+			_, err = safe.ReconcileOrphansWithObjects(ctx, keys)
+			return err
+		}
+	}
+	_, err = s.repo.ReconcileOrphans(ctx)
+	return err
+}
+func (s *OperationsService) run(ctx context.Context, snapshot domain.UniverseSnapshot, source domain.Source, issuer domain.Issuer, window adapters.DateWindow, allow bool) error {
+	if s.collector == nil {
+		return ErrNotConfigured
+	}
+	_, err := s.collector.RunForSnapshot(ctx, snapshot, source, issuer, window, collect.RunOptions{AllowNoncanonical: allow})
+	return err
+}
+
+type wallClock struct{}
+
+func (wallClock) Now() time.Time { return time.Now().UTC() }

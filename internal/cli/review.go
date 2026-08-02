@@ -21,6 +21,8 @@ func newReviewCommand(cfg config.Config, factory AppFactory) *cobra.Command {
 	review := &cobra.Command{Use: "review"}
 	var status string
 	var kind string
+	var source string
+	var ticker string
 	var asJSON bool
 	list := &cobra.Command{Use: "list", RunE: func(cmd *cobra.Command, _ []string) error {
 		return withApp(cfg, factory, cmd.Context(), func(a *app.App) error {
@@ -28,7 +30,7 @@ func newReviewCommand(cfg config.Config, factory AppFactory) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			cases, err := ops.ListReviews(cmd.Context(), app.ReviewFilter{Status: domain.ReviewStatus(status), Kind: domain.ReviewKind(kind)})
+			cases, err := ops.ListReviews(cmd.Context(), app.ReviewFilter{Status: domain.ReviewStatus(status), Kind: domain.ReviewKind(kind), SourceID: source, Ticker: ticker})
 			if err != nil {
 				return err
 			}
@@ -45,6 +47,8 @@ func newReviewCommand(cfg config.Config, factory AppFactory) *cobra.Command {
 	}}
 	list.Flags().StringVar(&status, "status", "", "review status")
 	list.Flags().StringVar(&kind, "kind", "", "review kind")
+	list.Flags().StringVar(&source, "source", "", "source ID")
+	list.Flags().StringVar(&ticker, "ticker", "", "issuer ticker")
 	list.Flags().BoolVar(&asJSON, "json", false, "emit JSON")
 	var id, path string
 	resolve := &cobra.Command{Use: "resolve", RunE: func(cmd *cobra.Command, _ []string) error {

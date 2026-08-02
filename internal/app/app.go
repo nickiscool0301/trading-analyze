@@ -32,6 +32,7 @@ var ErrNotConfigured = errors.New("application operation is not configured")
 
 type Operations interface {
 	Incremental(context.Context, bool) error
+	IncrementalIssuerIR(context.Context, bool) error
 	Backfill(context.Context, int, bool) error
 	CollectIssuer(context.Context, string, time.Time, bool) error
 	Status(context.Context) (Status, error)
@@ -66,6 +67,33 @@ type App struct {
 	Logger     *slog.Logger
 }
 
+type Services struct {
+	Universe       *universe.Service
+	Collector      *collect.Service
+	Coverage       *coverage.Reconciler
+	Repository     collect.Repository
+	OperationsRepo OperationsRepository
+	Objects        VerifiedObjectLister
+	Logger         *slog.Logger
+}
+
+func Assemble(services Services) (*App, func() error, error) {
+	if services.OperationsRepo == nil || services.Collector == nil || services.Coverage == nil {
+		return nil, nil, errors.New("application services are incomplete")
+	}
+	logger := services.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	operations := NewOperations(OperationsDependencies{Repository: services.OperationsRepo, Collector: services.Collector, Coverage: services.Coverage, Objects: services.Objects, Logger: logger})
+	scheduler, err := schedule.New(logger, SchedulerJobs(operations))
+	if err != nil {
+		return nil, nil, err
+	}
+	app := &App{Universe: services.Universe, Collector: services.Collector, Coverage: services.Coverage, Repository: services.Repository, Operations: operations, Scheduler: scheduler, Logger: logger}
+	return app, func() error { return scheduler.Close() }, nil
+}
+
 type cleanup struct {
 	once sync.Once
 	fn   func() error
@@ -94,31 +122,30 @@ func Build(ctx context.Context, cfg config.Config) (*App, func() error, error) {
 		return nil, nil, fmt.Errorf("open object store: %w", err)
 	}
 	logger := NewLogger(os.Stderr)
-	fetcher := fetch.New(cfg)
+	fetcher := fetch.New(cfg, fetch.WithLogger(logger))
 	validator := validate.New(cfg.MaxDocumentBytes, validate.NewClamAV(cfg.ClamAVAddress, 30*time.Second))
 	registry, err := composition.NewRegistry(composition.Dependencies{
 		Fetcher:           fetcher,
 		Renderer:          ir.ChromedpRenderer{Timeout: 30 * time.Second},
 		DisclosureBrowser: hose.ChromedpBrowser{Timeout: 30 * time.Second, MaxPages: 100},
+		Logger:            logger,
 	})
 	if err != nil {
 		_ = closeAll()
 		return nil, nil, fmt.Errorf("compose adapters: %w", err)
 	}
 	repo := postgres.New(pool)
-	collector := collect.New(repo, registry, classify.New(), validator, objects)
+	collector := collect.New(repo, registry, classify.New(), validator, objects, logger)
 	app := &App{
 		Universe:   universe.New(fetcher, validator, objects, repo),
 		Collector:  collector,
-		Coverage:   coverage.New(repo),
+		Coverage:   coverage.New(repo, logger),
 		Repository: repo,
 		Logger:     logger,
 	}
-	scheduler, err := schedule.New(logger, schedule.Jobs{
-		DailyHOSE:       func(jobCtx context.Context) error { return app.runConfigured(jobCtx, "daily HOSE") },
-		WeeklyIssuerIR:  func(jobCtx context.Context) error { return app.runConfigured(jobCtx, "weekly issuer IR") },
-		WeeklyReconcile: func(jobCtx context.Context) error { return app.runConfigured(jobCtx, "weekly reconciliation") },
-	})
+	operations := NewOperations(OperationsDependencies{Repository: postgresOperationsRepository{repo: repo}, Collector: collector, Coverage: app.Coverage, Objects: objects, Logger: logger})
+	app.Operations = operations
+	scheduler, err := schedule.New(logger, SchedulerJobs(operations))
 	if err != nil {
 		_ = closeAll()
 		return nil, nil, fmt.Errorf("configure scheduler: %w", err)
@@ -134,7 +161,13 @@ func Build(ctx context.Context, cfg config.Config) (*App, func() error, error) {
 	}}).Close, nil
 }
 
-func (a *App) runConfigured(context.Context, string) error { return ErrNotConfigured }
+func SchedulerJobs(operations Operations) schedule.Jobs {
+	return schedule.Jobs{
+		DailyHOSE:       func(ctx context.Context) error { return operations.Incremental(ctx, false) },
+		WeeklyIssuerIR:  func(ctx context.Context) error { return operations.IncrementalIssuerIR(ctx, false) },
+		WeeklyReconcile: func(ctx context.Context) error { return operations.Reconcile(ctx) },
+	}
+}
 
 func NewLogger(w io.Writer) *slog.Logger {
 	return slog.New(&redactingHandler{next: slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo})})
@@ -162,7 +195,8 @@ func (h *redactingHandler) Handle(ctx context.Context, record slog.Record) error
 }
 func redactAttr(attr slog.Attr) slog.Attr {
 	key := attr.Key
-	if key == "password" || key == "secret" || key == "token" || key == "credential" || key == "authorization" || key == "bytes" || key == "body" {
+	lowerKey := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(key, "-", "_"), " ", "_"))
+	if _, isBytes := attr.Value.Any().([]byte); isBytes || strings.Contains(lowerKey, "password") || strings.Contains(lowerKey, "secret") || strings.Contains(lowerKey, "token") || strings.Contains(lowerKey, "credential") || strings.Contains(lowerKey, "authorization") || strings.Contains(lowerKey, "access") || strings.Contains(lowerKey, "bytes") || strings.Contains(lowerKey, "body") {
 		return slog.String(key, "[REDACTED]")
 	}
 	if attr.Value.Kind() == slog.KindString {

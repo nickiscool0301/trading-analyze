@@ -20,11 +20,15 @@ type Scheduler struct {
 	logger    *slog.Logger
 	done      chan struct{}
 	closeOnce sync.Once
+	doneOnce  sync.Once
 	ctxMu     sync.RWMutex
 	ctx       context.Context
+	startMu   sync.Mutex
+	started   bool
 }
 
 var specs = []string{"0 2 * * *", "0 3 * * 0", "30 3 * * 0"}
+var ErrAlreadyStarted = errors.New("scheduler already started")
 
 func New(logger *slog.Logger, jobs Jobs) (*Scheduler, error) {
 	if logger == nil {
@@ -49,11 +53,18 @@ func (s *Scheduler) Start(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("nil scheduler context")
 	}
-	s.cron.Start()
+	s.startMu.Lock()
+	if s.started {
+		s.startMu.Unlock()
+		return ErrAlreadyStarted
+	}
 	s.ctxMu.Lock()
 	s.ctx = ctx
 	s.ctxMu.Unlock()
-	defer func() { s.Close(); close(s.done) }()
+	s.started = true
+	s.startMu.Unlock()
+	s.cron.Start()
+	defer func() { s.Close(); s.doneOnce.Do(func() { close(s.done) }) }()
 	<-ctx.Done()
 	return nil
 }

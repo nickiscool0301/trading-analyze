@@ -51,6 +51,22 @@ func TestSchedulerStartStopsAndJoinsJobErrors(t *testing.T) {
 	}
 }
 
+func TestSchedulerRejectsRepeatedStart(t *testing.T) {
+	scheduler, err := New(slog.Default(), Jobs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = scheduler.Start(ctx) }()
+	time.Sleep(10 * time.Millisecond)
+	if err := scheduler.Start(ctx); !errors.Is(err, ErrAlreadyStarted) {
+		t.Fatalf("err = %v", err)
+	}
+	cancel()
+	<-scheduler.Done()
+}
+
 type ioDiscard struct{}
 
 func (ioDiscard) Write(p []byte) (int, error) { return len(p), nil }
