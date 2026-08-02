@@ -123,7 +123,7 @@ func (s *Service) collectCandidate(ctx context.Context, source domain.Source, is
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	key, objectCreated, err := s.objects.PutVerifiedWithCreated(ctx, validated)
+	key, err := s.objects.PutVerified(ctx, validated)
 	if err != nil {
 		return err
 	}
@@ -136,9 +136,6 @@ func (s *Service) collectCandidate(ctx context.Context, source domain.Source, is
 	}
 	persisted, err := s.repo.PersistCandidate(ctx, record)
 	if err != nil {
-		if objectCreated {
-			return errors.Join(err, s.objects.DeleteVerified(ctx, key))
-		}
 		return err
 	}
 	if persisted.ObjectCreated {
@@ -199,6 +196,8 @@ func (s *Service) handleCandidateError(ctx context.Context, source domain.Source
 	case errors.Is(err, validate.ErrUnsupportedContent), errors.Is(err, validate.ErrTooLarge):
 		kind = domain.ReviewInvalidDocument
 	case errors.Is(err, domain.ErrCrossReportSupersession):
+		kind = domain.ReviewRevisionConflict
+	case errors.Is(err, domain.ErrMissingSupersededRevision):
 		kind = domain.ReviewRevisionConflict
 	default:
 		if errors.Is(err, validate.ErrInfected) || errors.Is(err, validate.ErrScan) {

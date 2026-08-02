@@ -26,9 +26,7 @@ type Repository interface {
 
 type ObjectStore interface {
 	PutVerified(context.Context, validate.Result) (string, error)
-	PutVerifiedWithCreated(context.Context, validate.Result) (string, bool, error)
 	PutQuarantine(context.Context, validate.Rejected) (string, error)
-	DeleteVerified(context.Context, string) error
 }
 
 type Classifier interface {

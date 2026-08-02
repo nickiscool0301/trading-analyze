@@ -25,9 +25,9 @@
 
 ## Review Changes
 
-- `collect.ObjectStore` now matches production quarantine semantics with full `validate.Rejected` metadata, creation-aware verified puts, and verified-object compensation.
+- `collect.ObjectStore` now matches production quarantine semantics with full `validate.Rejected` metadata. Verified-object ownership is not inferred from non-atomic object-store preflight checks.
 - `Service` no longer uses process-local persistence maps. `Repository.PersistCandidate` returns creation outcomes from the PostgreSQL transaction.
-- Candidate report, revision relationship validation, stored-object metadata, Document, and Publication commit atomically after immutable object upload. A newly created object is deleted when the DB transaction fails; pre-existing content is retained for reconciliation.
+- Candidate report, revision relationship validation, stored-object metadata, Document, and Publication commit atomically after immutable object upload. Verified content is never deleted after DB failure or ambiguous ownership; immutable orphans remain available for reconciliation.
 - Panic finalization records a failure, joins ordinary finalizer errors on non-panic paths, and re-panics the original value.
 
 ## Additional Evidence
@@ -35,3 +35,4 @@
 - `TestRunUsesRepositoryStateAcrossServiceInstances` verifies counters using a fresh Service sharing repository state.
 - `TestRunFinalizesPanicAndRepanicsOriginalValue` verifies FinishRun receives a panic failure and the original panic is preserved.
 - `TestPersistCandidateRejectsCrossReportSupersessionAtomically` verifies PostgreSQL rollback of stored object, Document, and Publication metadata; skipped only when Docker is unavailable.
+- Missing superseded revisions return a typed revision conflict and are reviewed without stopping later candidates.

@@ -295,6 +295,9 @@ RETURNING id, issuer_id, fiscal_period_end, period_kind, report_type, scope, ass
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return domain.CandidatePersistResult{}, fmt.Errorf("read superseded revision: %w", err)
 		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.CandidatePersistResult{}, domain.ErrMissingSupersededRevision
+		}
 		if err == nil && supersededReportID != report.ID {
 			return domain.CandidatePersistResult{}, domain.ErrCrossReportSupersession
 		}

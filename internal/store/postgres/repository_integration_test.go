@@ -83,6 +83,16 @@ func TestPersistCandidateRejectsCrossReportSupersessionAtomically(t *testing.T) 
 			t.Fatalf("%s retained %d rows after rollback", table, count)
 		}
 	}
+	_, err = repo.PersistCandidate(ctx, domain.CandidateRecord{
+		Report:      first,
+		Revision:    domain.ReportRevision{FinancialReportID: first.ID, RevisionKind: domain.RevisionCorrection, SupersedesRevisionID: "00000000-0000-0000-0000-000000000099"},
+		Object:      domain.StoredObject{SHA256: "missing-target-object", MediaType: "application/pdf", ByteLength: 1, ObjectKey: "missing-target-object", ScanStatus: "clean"},
+		Document:    domain.Document{ObjectSHA256: "missing-target-object", Language: domain.LanguageVietnamese},
+		Publication: domain.Publication{SourceID: source.ID, LandingURL: "https://issuer.example/missing", ArtifactURL: "https://issuer.example/missing.pdf", FinalURL: "https://issuer.example/missing.pdf", RetrievedAt: time.Now().UTC(), OriginalTitle: "missing target"},
+	})
+	if !errors.Is(err, domain.ErrMissingSupersededRevision) {
+		t.Fatalf("expected missing superseded revision, got %v", err)
+	}
 }
 
 func newTestRepository(t *testing.T) *postgres.Repository {

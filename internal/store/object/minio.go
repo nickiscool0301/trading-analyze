@@ -55,22 +55,17 @@ func VerifiedKey(sha string) string {
 }
 
 func (s *Store) PutVerified(ctx context.Context, result validate.Result) (string, error) {
-	key, _, err := s.PutVerifiedWithCreated(ctx, result)
-	return key, err
-}
-
-func (s *Store) PutVerifiedWithCreated(ctx context.Context, result validate.Result) (string, bool, error) {
 	key := VerifiedKey(result.SHA256)
 	if key == "" || result.ByteLength != int64(len(result.Bytes)) || hashBytes(result.Bytes) != result.SHA256 {
-		return "", false, errors.New("invalid verified result")
+		return "", errors.New("invalid verified result")
 	}
 	if exists, err := s.Exists(ctx, s.verifiedBucket, key); err != nil {
-		return "", false, err
+		return "", err
 	} else if exists {
-		return key, false, nil
+		return key, nil
 	}
 	_, err := s.client.PutObject(ctx, s.verifiedBucket, key, bytes.NewReader(result.Bytes), result.ByteLength, minio.PutObjectOptions{ContentType: result.MediaType})
-	return key, err == nil, err
+	return key, err
 }
 
 func (s *Store) PutQuarantine(ctx context.Context, rejected validate.Rejected) (string, error) {
@@ -101,10 +96,6 @@ func (s *Store) Exists(ctx context.Context, bucket, key string) (bool, error) {
 
 func (s *Store) Delete(ctx context.Context, bucket, key string) error {
 	return s.client.RemoveObject(ctx, bucket, key, minio.RemoveObjectOptions{})
-}
-
-func (s *Store) DeleteVerified(ctx context.Context, key string) error {
-	return s.Delete(ctx, s.verifiedBucket, key)
 }
 
 func (s *Store) VerifiedBucket() string   { return s.verifiedBucket }

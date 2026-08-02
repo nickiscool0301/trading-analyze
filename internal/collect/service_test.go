@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -176,12 +177,45 @@ func TestRunFinalizesPanicAndRepanicsOriginalValue(t *testing.T) {
 	fixture.service.Run(context.Background(), fixture.hoseSource, fixture.issuer, fixture.window)
 }
 
-func TestRunCompensatesNewObjectWhenAtomicPersistenceFails(t *testing.T) {
+func TestRunRetainsVerifiedObjectWhenAtomicPersistenceFails(t *testing.T) {
 	fixture := newServiceFixture([]byte("report"))
 	fixture.repo.persistErr = errors.New("transaction failed")
 	_, err := fixture.service.Run(context.Background(), fixture.hoseSource, fixture.issuer, fixture.window)
-	if !errors.Is(err, fixture.repo.persistErr) || fixture.objects.deleteCalls != 1 {
+	if !errors.Is(err, fixture.repo.persistErr) || fixture.objects.deleteCalls != 0 {
 		t.Fatalf("err=%v delete calls=%d", err, fixture.objects.deleteCalls)
+	}
+}
+
+func TestConcurrentPersistenceFailuresNeverDeleteVerifiedObject(t *testing.T) {
+	sharedObjects := &fakeObjectStore{}
+	first, second := newServiceFixture([]byte("report")), newServiceFixture([]byte("report"))
+	first.objects, second.objects = sharedObjects, sharedObjects
+	first.repo.persistErr, second.repo.persistErr = errors.New("first transaction failed"), errors.New("second transaction failed")
+	var wg sync.WaitGroup
+	for _, fixture := range []*serviceFixture{first, second} {
+		wg.Add(1)
+		go func(f *serviceFixture) {
+			defer wg.Done()
+			_, _ = f.service.Run(context.Background(), f.hoseSource, f.issuer, f.window)
+		}(fixture)
+	}
+	wg.Wait()
+	if sharedObjects.deleteCalls != 0 {
+		t.Fatalf("delete calls=%d", sharedObjects.deleteCalls)
+	}
+}
+
+func TestRunReviewsMissingSupersededRevisionAndContinues(t *testing.T) {
+	fixture := newServiceFixture([]byte("report"))
+	fixture.fetch.candidates = []domain.Candidate{
+		{ArtifactURL: "https://hose.example/missing.pdf", OriginalTitle: "Consolidated annual financial statements 2025 audited"},
+		{ArtifactURL: "https://hose.example/valid.pdf", OriginalTitle: "Consolidated annual financial statements 2025 audited"},
+	}
+	fixture.repo.persistErr = domain.ErrMissingSupersededRevision
+	fixture.repo.persistErrOnce = true
+	summary, err := fixture.service.Run(context.Background(), fixture.hoseSource, fixture.issuer, fixture.window)
+	if err != nil || summary.ReviewCases != 1 || summary.Verified != 1 {
+		t.Fatalf("summary=%+v err=%v", summary, err)
 	}
 }
 
@@ -238,6 +272,7 @@ type fakeAdapter struct {
 	discoverErr error
 	candidate   domain.Candidate
 	panicValue  any
+	candidates  []domain.Candidate
 }
 
 func (a *fakeAdapter) Discover(context.Context, domain.Source, domain.Issuer, adapters.DateWindow) ([]domain.Candidate, error) {
@@ -246,6 +281,9 @@ func (a *fakeAdapter) Discover(context.Context, domain.Source, domain.Issuer, ad
 	}
 	if a.candidate.ArtifactURL != "" {
 		return []domain.Candidate{a.candidate}, nil
+	}
+	if len(a.candidates) > 0 {
+		return a.candidates, nil
 	}
 	return []domain.Candidate{{SourceID: "hose", IssuerID: "issuer", LandingURL: "https://hose.example/landing", ArtifactURL: "https://hose.example/report.pdf", OriginalTitle: "Consolidated annual financial statements 2025 audited"}}, nil
 }
@@ -290,30 +328,30 @@ func (v *fakeValidator) Validate(_ context.Context, reader io.Reader) (validate.
 
 type fakeObjectStore struct {
 	puts, quarantineCalls int
-	verified              map[string]bool
 	lastRejected          validate.Rejected
 	deleteCalls           int
+	mu                    sync.Mutex
 }
 
 func (s *fakeObjectStore) PutVerified(context.Context, validate.Result) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.puts++
 	return "verified-key", nil
 }
-func (s *fakeObjectStore) PutVerifiedWithCreated(_ context.Context, result validate.Result) (string, bool, error) {
-	if s.verified == nil {
-		s.verified = map[string]bool{}
-	}
-	created := !s.verified[result.SHA256]
-	s.verified[result.SHA256] = true
-	s.puts++
-	return "verified-key", created, nil
-}
 func (s *fakeObjectStore) PutQuarantine(_ context.Context, rejected validate.Rejected) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.quarantineCalls++
 	s.lastRejected = rejected
 	return "quarantine-key", nil
 }
-func (s *fakeObjectStore) DeleteVerified(context.Context, string) error { s.deleteCalls++; return nil }
+func (s *fakeObjectStore) DeleteVerified(context.Context, string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deleteCalls++
+	return nil
+}
 
 type fakeRepository struct {
 	objects, documents, publications, reviewCases, finishCalls int
@@ -324,6 +362,7 @@ type fakeRepository struct {
 	finishedErr                                                error
 	revisionErr                                                error
 	persistErr                                                 error
+	persistErrOnce                                             bool
 	objectKeys                                                 map[string]bool
 	documentKeys                                               map[string]bool
 	publicationKeys                                            map[string]bool
@@ -395,7 +434,11 @@ func (r *fakeRepository) CreateReviewCase(context.Context, domain.ReviewCase) (d
 }
 func (r *fakeRepository) PersistCandidate(_ context.Context, record domain.CandidateRecord) (domain.CandidatePersistResult, error) {
 	if r.persistErr != nil {
-		return domain.CandidatePersistResult{}, r.persistErr
+		err := r.persistErr
+		if r.persistErrOnce {
+			r.persistErr = nil
+		}
+		return domain.CandidatePersistResult{}, err
 	}
 	if r.revisionErr != nil {
 		return domain.CandidatePersistResult{}, r.revisionErr

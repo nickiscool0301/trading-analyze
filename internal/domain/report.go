@@ -63,6 +63,7 @@ type ReportRevision struct {
 }
 
 var ErrCrossReportSupersession = errors.New("report revision cannot supersede a revision from another financial report")
+var ErrMissingSupersededRevision = errors.New("report revision supersedes a missing revision")
 
 func ValidateSupersession(revision, superseded ReportRevision) error {
 	if revision.FinancialReportID != superseded.FinancialReportID {
