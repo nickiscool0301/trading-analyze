@@ -91,7 +91,7 @@ func (c *Client) fetchRobots(ctx context.Context, target *url.URL, host string, 
 		return nil
 	}
 	if class := classifyStatus(response.StatusCode); class != ErrorPermanent {
-		failure := newClassifiedError(class, errors.New(http.StatusText(response.StatusCode)))
+		failure := &responseError{err: newClassifiedError(class, errors.New(http.StatusText(response.StatusCode))), statusCode: response.StatusCode}
 		if class == ErrorTransient {
 			c.cacheRobotsBlocked(host, now)
 			return newRobotsTransient(failure)

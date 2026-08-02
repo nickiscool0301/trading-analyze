@@ -27,8 +27,20 @@ func TestLoadVN30SourceMatrixExactlyMatchesBrief(t *testing.T) {
 		"ir-vjc-audited":   "https://ir.vietjetair.com/Home/Menu/bao-cao-tai-chinh-kiem-toan",
 		"ir-vjc-quarterly": "https://ir.vietjetair.com/Home/Menu/bao-cao-tai-chinh-quy",
 	}
+	want := expectedVN30Sources()
+	if len(want) != len(sources) {
+		t.Fatalf("expected matrix has %d records, loaded %d", len(want), len(sources))
+	}
 	counts := map[string]int{}
 	for _, source := range sources {
+		expected, ok := want[source.ID]
+		if !ok {
+			t.Errorf("unexpected source ID %q", source.ID)
+			continue
+		}
+		if !reflect.DeepEqual(source, expected) {
+			t.Errorf("source %s = %#v, want %#v", source.ID, source, expected)
+		}
 		if source.OwnerKind == domain.SourceIssuerIR {
 			counts[source.Ticker]++
 			if source.Ticker != "VJC" && source.SeedURL != wantURLs[source.Ticker] {
@@ -55,6 +67,44 @@ func TestLoadVN30SourceMatrixExactlyMatchesBrief(t *testing.T) {
 	}
 	if len(wantURLs) != 29 {
 		t.Fatalf("test matrix accidentally has %d non-VJC URLs", len(wantURLs))
+	}
+}
+
+func expectedVN30Sources() map[string]domain.Source {
+	const weekly = "weekly"
+	return map[string]domain.Source{
+		"hose-disclosures": {ID: "hose-disclosures", OwnerKind: domain.SourceExchange, Name: "HOSE issuer disclosures", SeedURL: "https://www.hsx.vn/vi/quy-dinh-hose/cong-bo-thong-tin", AdapterKind: domain.AdapterHOSEDisclosures, Cadence: "daily", AllowedArtifactHosts: []string{"staticfile.hsx.vn"}, Enabled: true},
+		"ir-acb":           {ID: "ir-acb", Ticker: "ACB", OwnerKind: domain.SourceIssuerIR, Name: "ACB Investor Relations", SeedURL: "https://acb.com.vn/nha-dau-tu", AdapterKind: domain.AdapterBrowser, Cadence: weekly, AllowedArtifactHosts: []string{"acb.com.vn"}, Enabled: true},
+		"ir-bid":           {ID: "ir-bid", Ticker: "BID", OwnerKind: domain.SourceIssuerIR, Name: "BIDV Financial Statements", SeedURL: "https://bidv.com.vn/bidv/quan-he-nha-dau-tu/bao-cao-va-tai-lieu/baocaotaichinh/khac/name24", AdapterKind: domain.AdapterHTML, Cadence: weekly, AllowedArtifactHosts: []string{"bidv.com.vn"}, Enabled: true},
+		"ir-bsr":           {ID: "ir-bsr", Ticker: "BSR", OwnerKind: domain.SourceIssuerIR, Name: "BSR Financial Statements", SeedURL: "https://bsr.com.vn/bao-cao-tai-chinh", AdapterKind: domain.AdapterHTML, Cadence: weekly, AllowedArtifactHosts: []string{"bsr.com.vn"}, Enabled: true},
+		"ir-ctg":           {ID: "ir-ctg", Ticker: "CTG", OwnerKind: domain.SourceIssuerIR, Name: "VietinBank Periodic Reports", SeedURL: "https://investor.vietinbank.vn/vi/periodicreports.aspx", AdapterKind: domain.AdapterHTML, Cadence: weekly, AllowedArtifactHosts: []string{"investor.vietinbank.vn", "vietinbank.vn"}, Enabled: true},
+		"ir-fpt":           {ID: "ir-fpt", Ticker: "FPT", OwnerKind: domain.SourceIssuerIR, Name: "FPT Financial Reports", SeedURL: "https://fpt.com/en/ir/report?tab=3", AdapterKind: domain.AdapterBrowser, Cadence: weekly, AllowedArtifactHosts: []string{"fpt.com"}, Enabled: true},
+		"ir-gas":           {ID: "ir-gas", Ticker: "GAS", OwnerKind: domain.SourceIssuerIR, Name: "PV GAS Shareholder Relations", SeedURL: "https://www.pvgas.com.vn/quan-he-co-%C4%91ong", AdapterKind: domain.AdapterHTML, Cadence: weekly, AllowedArtifactHosts: []string{"pvgas.com.vn", "www.pvgas.com.vn"}, Enabled: true},
+		"ir-gvr":           {ID: "ir-gvr", Ticker: "GVR", OwnerKind: domain.SourceIssuerIR, Name: "Vietnam Rubber Group Financial Statements", SeedURL: "https://vrg.vn/en/investor-relations/financial-statements/", AdapterKind: domain.AdapterHTML, Cadence: weekly, AllowedArtifactHosts: []string{"vrg.vn"}, Enabled: true},
+		"ir-hdb":           {ID: "ir-hdb", Ticker: "HDB", OwnerKind: domain.SourceIssuerIR, Name: "HDBank Financial Statements", SeedURL: "https://hdbank.com.vn/vi/investor/thong-tin-nhadau-tu/bao-cao-tai-chinh", AdapterKind: domain.AdapterBrowser, Cadence: weekly, AllowedArtifactHosts: []string{"hdbank.com.vn"}, Enabled: true},
+		"ir-hpg":           {ID: "ir-hpg", Ticker: "HPG", OwnerKind: domain.SourceIssuerIR, Name: "Hoa Phat Financial Statements", SeedURL: "https://www.hoaphat.com.vn/quan-he-co-dong/bao-cao-tai-chinh", AdapterKind: domain.AdapterHTML, Cadence: weekly, AllowedArtifactHosts: []string{"hoaphat.com.vn", "www.hoaphat.com.vn"}, Enabled: true},
+		"ir-lpb":           {ID: "ir-lpb", Ticker: "LPB", OwnerKind: domain.SourceIssuerIR, Name: "LPBank Reports", SeedURL: "https://lpbank.com.vn/nha-dau-tu/bao-cao", AdapterKind: domain.AdapterHTML, Cadence: weekly, AllowedArtifactHosts: []string{"lpbank.com.vn"}, Enabled: true},
+		"ir-mbb":           {ID: "ir-mbb", Ticker: "MBB", OwnerKind: domain.SourceIssuerIR, Name: "MBBank Investor Relations", SeedURL: "https://www.mbbank.com.vn/Investor/nha-", AdapterKind: domain.AdapterBrowser, Cadence: weekly, AllowedArtifactHosts: []string{"mbbank.com.vn", "www.mbbank.com.vn"}, Enabled: true},
+		"ir-msn":           {ID: "ir-msn", Ticker: "MSN", OwnerKind: domain.SourceIssuerIR, Name: "Masan Investor Relations", SeedURL: "https://www.masangroup.com/vi/investor-relations/", AdapterKind: domain.AdapterHTML, Cadence: weekly, AllowedArtifactHosts: []string{"masangroup.com", "www.masangroup.com"}, Enabled: true},
+		"ir-mwg":           {ID: "ir-mwg", Ticker: "MWG", OwnerKind: domain.SourceIssuerIR, Name: "Mobile World Reports", SeedURL: "https://mwg.vn/bao-cao", AdapterKind: domain.AdapterBrowser, Cadence: weekly, AllowedArtifactHosts: []string{"mwg.vn", "www.mwg.vn"}, Enabled: true},
+		"ir-plx":           {ID: "ir-plx", Ticker: "PLX", OwnerKind: domain.SourceIssuerIR, Name: "Petrolimex Investor Reports", SeedURL: "https://petrolimex.com.vn/bao-cao-nha-dau-tu.html", AdapterKind: domain.AdapterHTML, Cadence: weekly, AllowedArtifactHosts: []string{"petrolimex.com.vn"}, Enabled: true},
+		"ir-sab":           {ID: "ir-sab", Ticker: "SAB", OwnerKind: domain.SourceIssuerIR, Name: "Sabeco Financial Statements", SeedURL: "https://www.sabeco.com.vn/co-dong/bao-cao-tai-chinh/luu-tru", AdapterKind: domain.AdapterHTML, Cadence: weekly, AllowedArtifactHosts: []string{"sabeco.com.vn", "www.sabeco.com.vn"}, Enabled: true},
+		"ir-shb":           {ID: "ir-shb", Ticker: "SHB", OwnerKind: domain.SourceIssuerIR, Name: "SHB Financial Statements", SeedURL: "https://www.shb.com.vn/category/nha-dau-tu/bao-cao-tai-chinh/", AdapterKind: domain.AdapterBrowser, Cadence: weekly, AllowedArtifactHosts: []string{"shb.com.vn", "www.shb.com.vn"}, Enabled: true},
+		"ir-ssb":           {ID: "ir-ssb", Ticker: "SSB", OwnerKind: domain.SourceIssuerIR, Name: "SeABank Financial Statements", SeedURL: "https://www.seabank.com.vn/nha-dau-tu/bao-cao-tai-chinh", AdapterKind: domain.AdapterBrowser, Cadence: weekly, AllowedArtifactHosts: []string{"seabank.com.vn", "www.seabank.com.vn"}, Enabled: true},
+		"ir-ssi":           {ID: "ir-ssi", Ticker: "SSI", OwnerKind: domain.SourceIssuerIR, Name: "SSI Financial Reports", SeedURL: "https://www.ssi.com.vn/en/investor-relation/financial-report", AdapterKind: domain.AdapterBrowser, Cadence: weekly, AllowedArtifactHosts: []string{"ssi.com.vn", "www.ssi.com.vn"}, Enabled: true},
+		"ir-stb":           {ID: "ir-stb", Ticker: "STB", OwnerKind: domain.SourceIssuerIR, Name: "Sacombank Investor Reports", SeedURL: "https://www.sacombank.com.vn/trang-chu/nha-dau-tu/bao-cao.html", AdapterKind: domain.AdapterHTML, Cadence: weekly, AllowedArtifactHosts: []string{"sacombank.com.vn", "www.sacombank.com.vn"}, Enabled: true},
+		"ir-tcb":           {ID: "ir-tcb", Ticker: "TCB", OwnerKind: domain.SourceIssuerIR, Name: "Techcombank VAS Financial Statements", SeedURL: "https://techcombank.com/en/investors/financial-information/financial-statements-vas", AdapterKind: domain.AdapterBrowser, Cadence: weekly, AllowedArtifactHosts: []string{"techcombank.com"}, Enabled: true},
+		"ir-tpb":           {ID: "ir-tpb", Ticker: "TPB", OwnerKind: domain.SourceIssuerIR, Name: "TPBank Financial Statements", SeedURL: "https://tpb.vn/nha-dau-tu/bao-cao-tai-chinh", AdapterKind: domain.AdapterHTML, Cadence: weekly, AllowedArtifactHosts: []string{"tpb.vn"}, Enabled: true},
+		"ir-vcb":           {ID: "ir-vcb", Ticker: "VCB", OwnerKind: domain.SourceIssuerIR, Name: "Vietcombank Investor Relations", SeedURL: "https://vietcombank.com.vn/vi-VN/Nha-dau-tu", AdapterKind: domain.AdapterBrowser, Cadence: weekly, AllowedArtifactHosts: []string{"vietcombank.com.vn", "www.vietcombank.com.vn"}, Enabled: true},
+		"ir-vhm":           {ID: "ir-vhm", Ticker: "VHM", OwnerKind: domain.SourceIssuerIR, Name: "Vinhomes Financial Statements", SeedURL: "https://vinhomes.vn/en/bao-cao-tai-chinh", AdapterKind: domain.AdapterBrowser, Cadence: weekly, AllowedArtifactHosts: []string{"vinhomes.vn"}, Enabled: true},
+		"ir-vib":           {ID: "ir-vib", Ticker: "VIB", OwnerKind: domain.SourceIssuerIR, Name: "VIB Disclosure Archive", SeedURL: "https://www.vib.com.vn/vn/nha-dau-tu/cong-bo-thong-tin", AdapterKind: domain.AdapterBrowser, Cadence: weekly, AllowedArtifactHosts: []string{"vib.com.vn", "www.vib.com.vn"}, Enabled: true},
+		"ir-vic":           {ID: "ir-vic", Ticker: "VIC", OwnerKind: domain.SourceIssuerIR, Name: "Vingroup Financial Statements", SeedURL: "https://vingroup.net/en/investor-relations/financial-statement", AdapterKind: domain.AdapterBrowser, Cadence: weekly, AllowedArtifactHosts: []string{"vingroup.net", "www.vingroup.net"}, Enabled: true},
+		"ir-vjc-audited":   {ID: "ir-vjc-audited", Ticker: "VJC", OwnerKind: domain.SourceIssuerIR, Name: "Vietjet Audited Financial Statements", SeedURL: "https://ir.vietjetair.com/Home/Menu/bao-cao-tai-chinh-kiem-toan", AdapterKind: domain.AdapterHTML, Cadence: weekly, AllowedArtifactHosts: []string{"ir.vietjetair.com"}, Enabled: true},
+		"ir-vjc-quarterly": {ID: "ir-vjc-quarterly", Ticker: "VJC", OwnerKind: domain.SourceIssuerIR, Name: "Vietjet Quarterly Financial Statements", SeedURL: "https://ir.vietjetair.com/Home/Menu/bao-cao-tai-chinh-quy", AdapterKind: domain.AdapterHTML, Cadence: weekly, AllowedArtifactHosts: []string{"ir.vietjetair.com"}, Enabled: true},
+		"ir-vnm":           {ID: "ir-vnm", Ticker: "VNM", OwnerKind: domain.SourceIssuerIR, Name: "Vinamilk Financial Reports", SeedURL: "https://www.vinamilk.com.vn/en/investor/reports/financial/", AdapterKind: domain.AdapterBrowser, Cadence: weekly, AllowedArtifactHosts: []string{"vinamilk.com.vn", "www.vinamilk.com.vn"}, Enabled: true},
+		"ir-vpb":           {ID: "ir-vpb", Ticker: "VPB", OwnerKind: domain.SourceIssuerIR, Name: "VPBank Investor Relations", SeedURL: "https://www.vpbank.com.vn/en/quan-he-nha-", AdapterKind: domain.AdapterBrowser, Cadence: weekly, AllowedArtifactHosts: []string{"vpbank.com.vn", "www.vpbank.com.vn"}, Enabled: true},
+		"ir-vpl":           {ID: "ir-vpl", Ticker: "VPL", OwnerKind: domain.SourceIssuerIR, Name: "Vinpearl Financial Statements", SeedURL: "https://vinpearl.com/en/bao-cao-tai-chinh", AdapterKind: domain.AdapterBrowser, Cadence: weekly, AllowedArtifactHosts: []string{"vinpearl.com"}, Enabled: true},
+		"ir-vre":           {ID: "ir-vre", Ticker: "VRE", OwnerKind: domain.SourceIssuerIR, Name: "Vincom Retail Financial Statements", SeedURL: "https://ir.vincom.com.vn/en/financial-statements-presentations/", AdapterKind: domain.AdapterHTML, Cadence: weekly, AllowedArtifactHosts: []string{"ir.vincom.com.vn"}, Enabled: true},
 	}
 }
 
@@ -166,6 +216,20 @@ func TestLoadSourcesAllowsDistinctIssuerSourcesButRejectsEquivalentRecords(t *te
 	trailing := append(duplicate[:0:0], []byte("sources: []\n---\nsources: []\n")...)
 	if _, err := decodeSources(trailing); !errors.Is(err, ErrMultipleDocuments) {
 		t.Fatalf("trailing document error = %v", err)
+	}
+}
+
+func TestSourceRecordKeyCanonicalizesEquivalentSeedURLsWithoutConflatingQueries(t *testing.T) {
+	base := domain.Source{OwnerKind: domain.SourceIssuerIR, Ticker: "HPG", Name: "HPG", SeedURL: "https://Example.com:443/a/../ir/?b=2&a=1#fragment", AdapterKind: domain.AdapterHTML, Cadence: "weekly", AllowedArtifactHosts: []string{"example.com"}}
+	equivalent := base
+	equivalent.SeedURL = "https://example.com/ir?a=1&b=2"
+	if sourceRecordKey(base) != sourceRecordKey(equivalent) {
+		t.Fatal("equivalent seed URL spellings produced different keys")
+	}
+	differentQuery := equivalent
+	differentQuery.SeedURL = "https://example.com/ir?a=1&b=3"
+	if sourceRecordKey(base) == sourceRecordKey(differentQuery) {
+		t.Fatal("meaningfully different query values were conflated")
 	}
 }
 

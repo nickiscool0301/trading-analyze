@@ -71,6 +71,24 @@ func TestClientDoesNotRetryForbidden(t *testing.T) {
 	}
 }
 
+func TestClientPreservesForbiddenStatusFromRobotsFetch(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = io.WriteString(w, "page")
+	}))
+	defer server.Close()
+	_, err := newTestClient(server.Client()).Get(context.Background(), server.URL)
+	if !errors.Is(err, ErrAccessBlocked) {
+		t.Fatalf("error = %v", err)
+	}
+	if status, ok := StatusOf(err); !ok || status != http.StatusForbidden {
+		t.Fatalf("StatusOf(error) = %d, %v; want 403, true", status, ok)
+	}
+}
+
 func TestClientHonorsConditionalHeadersAndNotModified(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/robots.txt" {

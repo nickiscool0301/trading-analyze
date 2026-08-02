@@ -32,6 +32,7 @@ func TestLiveVN30Seeds(t *testing.T) {
 	}
 	sources = filterLiveSources(t, sources)
 	client := fetch.New(config.Config{CrawlerContact: "trading-analyze-smoke/1.0 (+ops@example.invalid)", PerHostRPS: 1})
+	var failures []string
 	for _, source := range sources {
 		source := source
 		t.Run(source.ID, func(t *testing.T) {
@@ -40,9 +41,13 @@ func TestLiveVN30Seeds(t *testing.T) {
 			result := checkLiveSource(ctx, client, source)
 			t.Logf("source=%s ticker=%s adapter=%s http=%s final_url=%s artifact_host=%s outcome=%s", source.ID, source.Ticker, source.AdapterKind, result.httpStatus, result.finalURL, result.artifactHost, result.outcome)
 			if result.err != nil {
-				t.Fatal(result.err)
+				failures = append(failures, result.err.Error())
+				t.Errorf("%v", result.err)
 			}
 		})
+	}
+	if len(failures) > 0 {
+		t.Fatalf("live source failures (%d): %s", len(failures), strings.Join(failures, "; "))
 	}
 }
 
@@ -57,21 +62,23 @@ type liveResult struct {
 func checkLiveSource(ctx context.Context, client *fetch.Client, source domain.Source) liveResult {
 	response, err := client.Get(ctx, source.SeedURL)
 	if err != nil {
-		outcome := "network/timeout"
-		if errors.Is(err, fetch.ErrAccessBlocked) {
-			outcome = "blocked/access-denied"
-		}
+		outcome := liveFetchErrorOutcome(err)
 		httpStatus := "unknown"
 		if status, ok := fetch.StatusOf(err); ok {
 			httpStatus = strconv.Itoa(status)
 		}
-		if errors.Is(err, fetch.ErrAccessBlocked) || errors.Is(err, fetch.ErrTransient) {
-			return liveResult{httpStatus: httpStatus, outcome: outcome}
+		if status, ok := fetch.StatusOf(err); ok && liveBlockedOutcome(status) != "" {
+			return liveResult{httpStatus: httpStatus, outcome: liveBlockedOutcome(status)}
 		}
 		return liveResult{httpStatus: httpStatus, outcome: outcome, err: fmt.Errorf("%s: %w", source.ID, err)}
 	}
-	defer response.Body.Close()
 	result := liveResult{httpStatus: fmt.Sprint(response.StatusCode), finalURL: safeURL(response.FinalURL), outcome: "page-shape"}
+	body, readErr := readLiveBody(response.Body)
+	if readErr != nil {
+		result.outcome = "unverified/body-read-failure"
+		result.err = fmt.Errorf("%s: %w", source.ID, readErr)
+		return result
+	}
 	final, parseErr := url.Parse(response.FinalURL)
 	if parseErr != nil || final.Scheme != "https" {
 		result.err = fmt.Errorf("%s: non-HTTPS final URL %q", source.ID, response.FinalURL)
@@ -82,20 +89,52 @@ func checkLiveSource(ctx context.Context, client *fetch.Client, source domain.So
 		result.err = fmt.Errorf("%s: non-first-party redirect to %q", source.ID, final.Hostname())
 		return result
 	}
-	body, readErr := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-	if readErr != nil {
-		result.outcome = "network/timeout: body-read"
-		return result
-	}
 	shape := strings.ToLower(string(body))
 	contentType := strings.ToLower(response.Headers.Get("Content-Type"))
 	if strings.Contains(shape, "captcha") || strings.Contains(shape, "recaptcha") || strings.Contains(shape, "challenge") {
 		result.outcome = "blocked/captcha"
 	} else if !strings.Contains(shape, "<html") && !strings.Contains(shape, "<!doctype") && !strings.Contains(contentType, "json") {
 		result.outcome = "page-shape-unrecognized"
+		result.err = fmt.Errorf("%s: unrecognized page shape", source.ID)
 	}
 	result.artifactHost = visibleArtifactHost(response.FinalURL, string(body), source.AllowedArtifactHosts)
 	return result
+}
+
+func liveBlockedOutcome(status int) string {
+	switch status {
+	case 401, 403:
+		return "blocked/access-denied"
+	case 429:
+		return "blocked/rate-limited"
+	default:
+		return ""
+	}
+}
+
+func liveFetchErrorOutcome(err error) string {
+	if status, ok := fetch.StatusOf(err); ok {
+		if outcome := liveBlockedOutcome(status); outcome != "" {
+			return outcome
+		}
+		return fmt.Sprintf("unverified/http-%d", status)
+	}
+	if errors.Is(err, fetch.ErrRobotsDisallowed) {
+		return "unverified/robots-policy"
+	}
+	if errors.Is(err, fetch.ErrTLS) {
+		return "unverified/tls-security"
+	}
+	return "unverified/network-or-fetch-error"
+}
+
+func readLiveBody(body io.ReadCloser) ([]byte, error) {
+	if body == nil {
+		return nil, errors.New("response body is nil")
+	}
+	payload, readErr := io.ReadAll(io.LimitReader(body, 1<<20))
+	closeErr := body.Close()
+	return payload, errors.Join(readErr, closeErr)
 }
 
 func sameFirstPartyRedirect(seedHost, finalHost string, allowed []string) bool {

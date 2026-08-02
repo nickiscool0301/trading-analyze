@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path"
 	"sort"
 	"strings"
 
@@ -92,10 +93,51 @@ func decodeSources(body []byte) ([]domain.Source, error) {
 }
 
 func sourceRecordKey(source domain.Source) string {
+	seedURL := source.SeedURL
+	if canonical, err := canonicalSeedURL(seedURL); err == nil {
+		seedURL = canonical
+	}
 	return strings.Join([]string{
-		string(source.OwnerKind), source.Ticker, source.Name, source.SeedURL,
+		string(source.OwnerKind), source.Ticker, source.Name, seedURL,
 		string(source.AdapterKind), source.Cadence, strings.Join(source.AllowedArtifactHosts, ","),
 	}, "\x00")
+}
+
+func canonicalSeedURL(raw string) (string, error) {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme == "" || parsed.Hostname() == "" || parsed.User != nil {
+		return "", ErrInvalidSourceURL
+	}
+	host, err := normalizeHost(parsed.Hostname())
+	if err != nil {
+		return "", err
+	}
+	port := parsed.Port()
+	if (strings.EqualFold(parsed.Scheme, "https") && port == "443") || (strings.EqualFold(parsed.Scheme, "http") && port == "80") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		parsed.Host = "[" + host + "]"
+	} else {
+		parsed.Host = host
+	}
+	if port != "" {
+		parsed.Host += ":" + port
+	}
+	parsed.Scheme = strings.ToLower(parsed.Scheme)
+	parsed.Path = path.Clean(parsed.Path)
+	if parsed.Path == "." || parsed.Path == "" {
+		parsed.Path = "/"
+	}
+	parsed.RawPath = ""
+	values, err := url.ParseQuery(parsed.RawQuery)
+	if err != nil {
+		return "", err
+	}
+	parsed.RawQuery = values.Encode()
+	parsed.Fragment = ""
+	parsed.ForceQuery = false
+	return parsed.String(), nil
 }
 
 func normalizeSource(raw sourceInput) (domain.Source, error) {
