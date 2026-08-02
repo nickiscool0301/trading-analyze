@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -13,6 +14,15 @@ import (
 )
 
 type Repository struct{ pool *pgxpool.Pool }
+
+var ErrIdentityConflict = errors.New("supplied ID conflicts with natural-key record")
+
+func identityConflict(operation string, err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%s: %w", operation, ErrIdentityConflict)
+	}
+	return fmt.Errorf("%s: %w", operation, err)
+}
 
 func New(pool *pgxpool.Pool) *Repository { return &Repository{pool: pool} }
 
@@ -110,10 +120,11 @@ func (r *Repository) CreateUniverseSnapshot(ctx context.Context, snapshot domain
 	row := tx.QueryRow(ctx, `INSERT INTO universe_snapshots (id, name, announced_at, effective_from, effective_to, evidence_url, evidence_sha256, canonical)
 VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT (name, effective_from) DO UPDATE SET announced_at=EXCLUDED.announced_at, effective_to=EXCLUDED.effective_to, evidence_url=EXCLUDED.evidence_url, evidence_sha256=EXCLUDED.evidence_sha256, canonical=EXCLUDED.canonical
+WHERE $1::uuid IS NULL OR universe_snapshots.id = EXCLUDED.id
 RETURNING id, name, announced_at, effective_from, effective_to, evidence_url, evidence_sha256, canonical`, uuidArg(snapshot.ID), snapshot.Name, snapshot.AnnouncedAt, snapshot.EffectiveFrom, snapshot.EffectiveTo, snapshot.EvidenceURL, snapshot.EvidenceSHA256, snapshot.Canonical)
 	var out domain.UniverseSnapshot
 	if err := row.Scan(&out.ID, &out.Name, &out.AnnouncedAt, &out.EffectiveFrom, &out.EffectiveTo, &out.EvidenceURL, &out.EvidenceSHA256, &out.Canonical); err != nil {
-		return out, err
+		return out, identityConflict("create universe snapshot", err)
 	}
 	for _, member := range snapshot.Members {
 		if member.ID == "" {
@@ -138,8 +149,13 @@ func (r *Repository) UpsertCandidate(ctx context.Context, candidate domain.Candi
 	row := r.pool.QueryRow(ctx, `INSERT INTO publication_candidates (id, source_id, issuer_id, landing_url, artifact_url, original_title, original_category, published_at, metadata)
 VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9)
 ON CONFLICT (source_id, artifact_url) DO UPDATE SET issuer_id=EXCLUDED.issuer_id, landing_url=EXCLUDED.landing_url, original_title=EXCLUDED.original_title, original_category=EXCLUDED.original_category, published_at=EXCLUDED.published_at, metadata=EXCLUDED.metadata
+WHERE $1::uuid IS NULL OR publication_candidates.id = EXCLUDED.id
 RETURNING id, source_id, issuer_id, published_at, landing_url, artifact_url, original_title, original_category, metadata`, uuidArg(candidate.ID), candidate.SourceID, candidate.IssuerID, candidate.LandingURL, candidate.ArtifactURL, candidate.OriginalTitle, candidate.OriginalCategory, candidate.PublishedAt, metadata)
-	return scanCandidate(row)
+	out, err := scanCandidate(row)
+	if err != nil {
+		return out, identityConflict("upsert candidate", err)
+	}
+	return out, nil
 }
 
 func scanCandidate(row pgx.Row) (domain.Candidate, error) {
@@ -158,8 +174,13 @@ func (r *Repository) UpsertFinancialReport(ctx context.Context, report domain.Fi
 	row := r.pool.QueryRow(ctx, `INSERT INTO financial_reports (id, issuer_id, fiscal_period_end, period_kind, report_type, scope, assurance)
 VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7)
 ON CONFLICT (issuer_id, fiscal_period_end, period_kind, report_type, scope, assurance) DO UPDATE SET issuer_id=EXCLUDED.issuer_id
+WHERE $1::uuid IS NULL OR financial_reports.id = EXCLUDED.id
 RETURNING id, issuer_id, fiscal_period_end, period_kind, report_type, scope, assurance`, uuidArg(report.ID), report.IssuerID, report.FiscalPeriodEnd, report.PeriodKind, report.ReportType, report.Scope, report.Assurance)
-	return scanFinancialReport(row)
+	out, err := scanFinancialReport(row)
+	if err != nil {
+		return out, identityConflict("upsert financial report", err)
+	}
+	return out, nil
 }
 
 func scanFinancialReport(row pgx.Row) (domain.FinancialReport, error) {
@@ -174,10 +195,11 @@ func (r *Repository) CreateRevision(ctx context.Context, revision domain.ReportR
 	row := r.pool.QueryRow(ctx, `INSERT INTO report_revisions (id, financial_report_id, revision_kind, published_at, supersedes_revision_id)
 VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5::uuid)
 ON CONFLICT (financial_report_id, revision_kind, (COALESCE(published_at, '-infinity'::timestamptz))) DO UPDATE SET supersedes_revision_id=EXCLUDED.supersedes_revision_id
+WHERE $1::uuid IS NULL OR report_revisions.id = EXCLUDED.id
 RETURNING id, financial_report_id, revision_kind, published_at, COALESCE(supersedes_revision_id::text, '')`, uuidArg(revision.ID), revision.FinancialReportID, revision.RevisionKind, revision.PublishedAt, uuidArg(revision.SupersedesRevisionID))
 	var out domain.ReportRevision
 	if err := row.Scan(&out.ID, &out.FinancialReportID, &out.RevisionKind, &out.PublishedAt, &out.SupersedesRevisionID); err != nil {
-		return out, fmt.Errorf("create revision: %w", err)
+		return out, identityConflict("create revision", err)
 	}
 	return out, nil
 }
@@ -207,10 +229,11 @@ RETURNING sha256, object_key, byte_length, reason`, object.SHA256, object.Object
 func (r *Repository) CreateDocument(ctx context.Context, document domain.Document) (domain.Document, error) {
 	row := r.pool.QueryRow(ctx, `INSERT INTO documents (id, report_revision_id, object_sha256, language) VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4)
 ON CONFLICT (report_revision_id, object_sha256, language) DO UPDATE SET language=EXCLUDED.language
+WHERE $1::uuid IS NULL OR documents.id = EXCLUDED.id
 RETURNING id, report_revision_id, object_sha256, language`, uuidArg(document.ID), document.ReportRevisionID, document.ObjectSHA256, document.Language)
 	var out domain.Document
 	if err := row.Scan(&out.ID, &out.ReportRevisionID, &out.ObjectSHA256, &out.Language); err != nil {
-		return out, fmt.Errorf("create document: %w", err)
+		return out, identityConflict("create document", err)
 	}
 	return out, nil
 }
@@ -223,11 +246,12 @@ func (r *Repository) CreatePublication(ctx context.Context, publication domain.P
 	row := r.pool.QueryRow(ctx, `INSERT INTO publications (id, source_id, document_id, landing_url, artifact_url, final_url, published_at, retrieved_at, original_title, original_category, response_headers)
 VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 ON CONFLICT (source_id, artifact_url, document_id) DO UPDATE SET landing_url=EXCLUDED.landing_url, final_url=EXCLUDED.final_url, published_at=EXCLUDED.published_at, retrieved_at=EXCLUDED.retrieved_at, original_title=EXCLUDED.original_title, original_category=EXCLUDED.original_category, response_headers=EXCLUDED.response_headers
+WHERE $1::uuid IS NULL OR publications.id = EXCLUDED.id
 RETURNING id, source_id, document_id, landing_url, artifact_url, final_url, published_at, retrieved_at, original_title, original_category, response_headers`, uuidArg(publication.ID), publication.SourceID, publication.DocumentID, publication.LandingURL, publication.ArtifactURL, publication.FinalURL, publication.PublishedAt, publication.RetrievedAt, publication.OriginalTitle, publication.OriginalCategory, headers)
 	var out domain.Publication
 	var raw []byte
 	if err := row.Scan(&out.ID, &out.SourceID, &out.DocumentID, &out.LandingURL, &out.ArtifactURL, &out.FinalURL, &out.PublishedAt, &out.RetrievedAt, &out.OriginalTitle, &out.OriginalCategory, &raw); err != nil {
-		return out, fmt.Errorf("create publication: %w", err)
+		return out, identityConflict("create publication", err)
 	}
 	if err := json.Unmarshal(raw, &out.ResponseHeaders); err != nil {
 		return out, err
@@ -283,10 +307,11 @@ func scanRun(row pgx.Row) (domain.CollectionRun, error) {
 func (r *Repository) UpsertCoverageGap(ctx context.Context, gap domain.CoverageGap) (domain.CoverageGap, error) {
 	row := r.pool.QueryRow(ctx, `INSERT INTO coverage_gaps (id, issuer_id, fiscal_period_end, period_kind, scope, assurance, reason, status) VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT (issuer_id, fiscal_period_end, period_kind, scope, assurance) DO UPDATE SET reason=EXCLUDED.reason, status=EXCLUDED.status
+WHERE $1::uuid IS NULL OR coverage_gaps.id = EXCLUDED.id
 RETURNING id, issuer_id, fiscal_period_end, period_kind, scope, assurance, reason, status`, uuidArg(gap.ID), gap.IssuerID, gap.FiscalPeriodEnd, gap.PeriodKind, gap.Scope, gap.Assurance, gap.Reason, gap.Status)
 	var out domain.CoverageGap
 	if err := row.Scan(&out.ID, &out.IssuerID, &out.FiscalPeriodEnd, &out.PeriodKind, &out.Scope, &out.Assurance, &out.Reason, &out.Status); err != nil {
-		return out, fmt.Errorf("upsert coverage gap: %w", err)
+		return out, identityConflict("upsert coverage gap", err)
 	}
 	return out, nil
 }

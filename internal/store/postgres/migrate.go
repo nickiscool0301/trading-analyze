@@ -4,24 +4,28 @@ import (
 	"context"
 	"embed"
 	"fmt"
-	"strings"
+	"io/fs"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
 )
 
 //go:embed migrations/00001_initial.sql
 var migrationFiles embed.FS
 
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
-	sqlBytes, err := migrationFiles.ReadFile("migrations/00001_initial.sql")
+	db := stdlib.OpenDB(*pool.Config().ConnConfig)
+	defer db.Close()
+	migrations, err := fs.Sub(migrationFiles, "migrations")
 	if err != nil {
-		return fmt.Errorf("read migrations: %w", err)
+		return fmt.Errorf("open embedded migrations: %w", err)
 	}
-	sqlText := string(sqlBytes)
-	if down := strings.Index(sqlText, "-- +goose Down"); down >= 0 {
-		sqlText = sqlText[:down]
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations)
+	if err != nil {
+		return fmt.Errorf("create migration provider: %w", err)
 	}
-	if _, err := pool.Exec(ctx, sqlText); err != nil {
+	if _, err := provider.Up(ctx); err != nil {
 		return fmt.Errorf("apply migrations: %w", err)
 	}
 	return nil

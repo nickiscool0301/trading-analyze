@@ -8,6 +8,8 @@ import (
 	"trading-analyze/internal/domain"
 	"trading-analyze/internal/store/postgres"
 	"trading-analyze/internal/testutil"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestUpsertFinancialReportIsIdempotent(t *testing.T) {
@@ -38,12 +40,21 @@ func TestUpsertFinancialReportIsIdempotent(t *testing.T) {
 
 func newTestRepository(t *testing.T) *postgres.Repository {
 	t.Helper()
+	repo, _ := newTestRepositoryAndPool(t)
+	return repo
+}
+
+func newTestRepositoryAndPool(t *testing.T) (*postgres.Repository, *pgxpool.Pool) {
+	t.Helper()
 	db := testutil.NewPostgres(t)
 	t.Cleanup(func() { db.Close() })
 	if err := postgres.Migrate(context.Background(), db); err != nil {
 		t.Fatal(err)
 	}
-	return postgres.New(db)
+	if err := postgres.Migrate(context.Background(), db); err != nil {
+		t.Fatal(err)
+	}
+	return postgres.New(db), db
 }
 
 func repoIssuer(t *testing.T, repo *postgres.Repository) domain.Issuer {

@@ -3,7 +3,10 @@ package testutil
 import (
 	"context"
 	"fmt"
+	"os/exec"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/testcontainers/testcontainers-go"
@@ -12,19 +15,24 @@ import (
 
 func NewPostgres(t *testing.T) (db *pgxpool.Pool) {
 	t.Helper()
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			t.Skipf("PostgreSQL Testcontainers prerequisite unavailable: %v", recovered)
-		}
-	}()
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := exec.LookPath("docker"); err != nil {
+		t.Skipf("PostgreSQL Testcontainers prerequisite unavailable: docker executable not found: %v", err)
+	}
+	if output, err := exec.CommandContext(ctx, "docker", "info", "--format", "{{.ServerVersion}}").CombinedOutput(); err != nil {
+		t.Skipf("PostgreSQL Testcontainers prerequisite unavailable: docker daemon check failed: %s", strings.TrimSpace(string(output)))
+	}
 	container, err := postgres.Run(ctx, "postgres:17-alpine",
 		postgres.WithDatabase("collector"),
 		postgres.WithUsername("collector"),
 		postgres.WithPassword("collector"),
 	)
 	if err != nil {
-		t.Skipf("PostgreSQL Testcontainers prerequisite unavailable: %v", err)
+		if isDockerUnavailable(err) {
+			t.Skipf("PostgreSQL Testcontainers prerequisite unavailable: %v", err)
+		}
+		t.Fatal(fmt.Errorf("start PostgreSQL container: %w", err))
 	}
 	t.Cleanup(func() {
 		if err := testcontainers.TerminateContainer(container); err != nil {
@@ -44,4 +52,19 @@ func NewPostgres(t *testing.T) (db *pgxpool.Pool) {
 		t.Fatal(fmt.Errorf("ping PostgreSQL: %w", err))
 	}
 	return db
+}
+
+func isDockerUnavailable(err error) bool {
+	message := strings.ToLower(err.Error())
+	for _, phrase := range []string{
+		"cannot connect to the docker daemon",
+		"docker daemon is not running",
+		"rootless docker not found",
+		"docker endpoint is not available",
+	} {
+		if strings.Contains(message, phrase) {
+			return true
+		}
+	}
+	return false
 }
