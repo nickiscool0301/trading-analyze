@@ -119,9 +119,12 @@ func discoverLinks(source domain.Source, issuer domain.Issuer, window adapters.D
 		}
 		seen[artifactURL] = true
 		items = append(items, domain.Candidate{
-			ID: candidateID(source.ID, artifactURL), SourceID: source.ID, IssuerID: issuer.ID,
+			SourceID: source.ID, IssuerID: issuer.ID,
 			LandingURL: source.SeedURL, ArtifactURL: artifactURL,
-			OriginalTitle: title, Metadata: map[string]any{"page_sha256": pageSHA},
+			OriginalTitle: title, Metadata: map[string]any{
+				"candidate_key": candidateID(source.ID, artifactURL),
+				"page_sha256":   pageSHA,
+			},
 		})
 		if publishedAt := explicitPublishedAt(selection); publishedAt != nil {
 			items[len(items)-1].PublishedAt = publishedAt

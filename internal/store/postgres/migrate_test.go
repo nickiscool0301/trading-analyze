@@ -71,6 +71,39 @@ func TestAllEmbeddedMigrationsMatchRootMigrations(t *testing.T) {
 	}
 }
 
+func TestProceduralMigrationsHaveGooseStatementMarkers(t *testing.T) {
+	entries, err := fs.ReadDir(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if filepath.Ext(entry.Name()) != ".sql" {
+			continue
+		}
+		contents, err := migrationFiles.ReadFile(filepath.Join("migrations", entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, proceduralStart := range []string{"DO $$", "LANGUAGE plpgsql AS $$"} {
+			for offset := 0; ; {
+				index := strings.Index(string(contents[offset:]), proceduralStart)
+				if index < 0 {
+					break
+				}
+				index += offset
+				before := string(contents[:index])
+				begin := strings.LastIndex(before, "-- +goose StatementBegin")
+				endBefore := strings.LastIndex(before, "-- +goose StatementEnd")
+				endAfter := strings.Index(string(contents[index:]), "-- +goose StatementEnd")
+				if begin < 0 || begin < endBefore || endAfter < 0 {
+					t.Fatalf("%s procedural block %q must be wrapped by Goose statement markers", entry.Name(), proceduralStart)
+				}
+				offset = index + len(proceduralStart)
+			}
+		}
+	}
+}
+
 func TestMigrateIsIdempotent(t *testing.T) {
 	db := testutil.NewPostgres(t)
 	defer db.Close()

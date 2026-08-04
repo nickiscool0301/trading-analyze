@@ -77,6 +77,9 @@ func assertPilotCandidates(t *testing.T, candidates []domain.Candidate, source d
 	}
 	sort.Slice(want, func(i, j int) bool { return want[i].artifactURL < want[j].artifactURL })
 	for i, candidate := range candidates {
+		if candidate.ID != "" {
+			t.Fatalf("candidate ID = %q, want database to assign it", candidate.ID)
+		}
 		if candidate.SourceID != source.ID || candidate.IssuerID != issuer.ID || candidate.LandingURL != source.SeedURL || candidate.ArtifactURL == "" || candidate.OriginalTitle == "" {
 			t.Fatalf("candidate lost provenance: %+v", candidate)
 		}
@@ -85,6 +88,9 @@ func assertPilotCandidates(t *testing.T, candidates []domain.Candidate, source d
 		}
 		if strings.Contains(candidate.ArtifactURL, "evil.example") {
 			t.Fatalf("disallowed cross-host artifact accepted: %+v", candidate)
+		}
+		if candidate.Metadata["candidate_key"] != candidateID(source.ID, candidate.ArtifactURL) {
+			t.Fatalf("candidate key = %v, want deterministic source/artifact key", candidate.Metadata["candidate_key"])
 		}
 	}
 }

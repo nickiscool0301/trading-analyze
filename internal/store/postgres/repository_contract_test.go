@@ -93,6 +93,35 @@ func TestRepositoryPersistsRelatedRecordsAndNullableFields(t *testing.T) {
 	}
 }
 
+func TestIssuerAtIncludesResolvedTicker(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestRepository(t)
+	issuer := repoIssuer(t, repo)
+	asOf := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := repo.CreateUniverseSnapshot(ctx, domain.UniverseSnapshot{Name: "VN30", AnnouncedAt: asOf.AddDate(0, 0, -1), EffectiveFrom: asOf, EvidenceURL: "https://hose.vn/vn30", EvidenceSHA256: "evidence", EvidenceObjectKey: "evidence-key", Canonical: true, Members: []domain.Issuer{{ID: issuer.ID, Ticker: "HPG"}}}); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := repo.IssuerAt(ctx, "HPG", asOf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.ID != issuer.ID || resolved.Ticker != "HPG" {
+		t.Fatalf("issuer at date = %#v, want ID %q and ticker HPG", resolved, issuer.ID)
+	}
+	for _, source := range []domain.Source{
+		{ID: "issuer-source-by-ticker", Ticker: "HPG"},
+		{ID: "issuer-source-by-id", IssuerID: issuer.ID},
+	} {
+		resolved, err := repo.SourceIssuer(ctx, source, asOf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resolved.ID != issuer.ID || resolved.Ticker != "HPG" {
+			t.Fatalf("source issuer = %#v, want ID %q and ticker HPG", resolved, issuer.ID)
+		}
+	}
+}
+
 func TestNaturalKeyConflictWithSuppliedIDFails(t *testing.T) {
 	ctx := context.Background()
 	repo := newTestRepository(t)

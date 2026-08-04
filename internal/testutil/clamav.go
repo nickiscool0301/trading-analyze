@@ -93,11 +93,11 @@ func (s *ClamAVServer) handle(conn net.Conn) {
 		s.mu.RUnlock()
 		switch mode {
 		case ClamAVInfected:
-			_, _ = io.WriteString(conn, "stream: Eicar-SYMBOLIC FOUND\n")
+			_, _ = io.WriteString(conn, "stream: Eicar-SYMBOLIC FOUND\x00")
 		case ClamAVError:
-			_, _ = io.WriteString(conn, "stream: ERROR\n")
+			_, _ = io.WriteString(conn, "stream: ERROR\x00")
 		default:
-			_, _ = io.WriteString(conn, "stream: OK\n")
+			_, _ = io.WriteString(conn, "stream: OK\x00")
 		}
 	}
 }
