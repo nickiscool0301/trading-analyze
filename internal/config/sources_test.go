@@ -73,7 +73,7 @@ func TestLoadVN30SourceMatrixExactlyMatchesBrief(t *testing.T) {
 func expectedVN30Sources() map[string]domain.Source {
 	const weekly = "weekly"
 	return map[string]domain.Source{
-		"hose-disclosures": {ID: "hose-disclosures", OwnerKind: domain.SourceExchange, Name: "HOSE issuer disclosures", SeedURL: "https://www.hsx.vn/vi/quy-dinh-hose/cong-bo-thong-tin", AdapterKind: domain.AdapterHOSEDisclosures, Cadence: "daily", AllowedArtifactHosts: []string{"staticfile.hsx.vn"}, Enabled: true},
+		"hose-disclosures": {ID: "hose-disclosures", OwnerKind: domain.SourceExchange, Name: "HOSE issuer disclosures", SeedURL: "https://www.hsx.vn/vi/thong-tin-cong-bo", AdapterKind: domain.AdapterHOSEDisclosures, Cadence: "daily", AllowedArtifactHosts: []string{"staticfile.hsx.vn"}, Enabled: true},
 		"ir-acb":           {ID: "ir-acb", Ticker: "ACB", OwnerKind: domain.SourceIssuerIR, Name: "ACB Investor Relations", SeedURL: "https://acb.com.vn/nha-dau-tu", AdapterKind: domain.AdapterBrowser, Cadence: weekly, AllowedArtifactHosts: []string{"acb.com.vn"}, Enabled: true},
 		"ir-bid":           {ID: "ir-bid", Ticker: "BID", OwnerKind: domain.SourceIssuerIR, Name: "BIDV Financial Statements", SeedURL: "https://bidv.com.vn/bidv/quan-he-nha-dau-tu/bao-cao-va-tai-lieu/baocaotaichinh/khac/name24", AdapterKind: domain.AdapterHTML, Cadence: weekly, AllowedArtifactHosts: []string{"bidv.com.vn"}, Enabled: true},
 		"ir-bsr":           {ID: "ir-bsr", Ticker: "BSR", OwnerKind: domain.SourceIssuerIR, Name: "BSR Financial Statements", SeedURL: "https://bsr.com.vn/bao-cao-tai-chinh", AdapterKind: domain.AdapterHTML, Cadence: weekly, AllowedArtifactHosts: []string{"bsr.com.vn"}, Enabled: true},

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/browser"
+	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
 )
@@ -27,7 +28,7 @@ func (r ChromedpRenderer) HTML(ctx context.Context, rawURL string) (string, erro
 	allocOpts = append(allocOpts, browserFlags()...)
 	allocCtx, allocCancel := chromedp.NewExecAllocator(ctx, allocOpts...)
 	defer allocCancel()
-	browserCtx, browserCancel := chromedp.NewContext(allocCtx, chromedp.WithNewBrowserContext())
+	browserCtx, browserCancel := chromedp.NewContext(allocCtx)
 	defer browserCancel()
 	var html string
 	idle := networkIdleSignal(browserCtx)
@@ -58,7 +59,7 @@ func (r ChromedpRenderer) CaptureJSON(ctx context.Context, rawURL string, patter
 	allocOpts = append(allocOpts, browserFlags()...)
 	allocCtx, allocCancel := chromedp.NewExecAllocator(ctx, allocOpts...)
 	defer allocCancel()
-	browserCtx, browserCancel := chromedp.NewContext(allocCtx, chromedp.WithNewBrowserContext())
+	browserCtx, browserCancel := chromedp.NewContext(allocCtx)
 	defer browserCancel()
 	capture := newResponseCaptureState()
 	cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), time.Second)
@@ -67,10 +68,16 @@ func (r ChromedpRenderer) CaptureJSON(ctx context.Context, rawURL string, patter
 	chromedp.ListenTarget(browserCtx, func(event any) {
 		switch event := event.(type) {
 		case *network.EventResponseReceived:
-			capture.responseReceived(event.RequestID.String(), pattern.MatchString(event.Response.URL))
+			capture.responseReceived(event.RequestID.String(), pattern.MatchString(event.Response.URL) && event.Response.Status >= 200 && event.Response.Status < 300 && event.Response.Status != 204)
 		case *network.EventLoadingFinished:
 			requestID := event.RequestID.String()
-			capture.loadingFinished(requestID, func() ([]byte, error) { return network.GetResponseBody(event.RequestID).Do(browserCtx) })
+			capture.loadingFinished(requestID, func() ([]byte, error) {
+				state := chromedp.FromContext(browserCtx)
+				if state == nil || state.Target == nil {
+					return nil, errors.New("chromedp target is not initialized")
+				}
+				return network.GetResponseBody(event.RequestID).Do(cdp.WithExecutor(browserCtx, state.Target))
+			})
 		case *network.EventLoadingFailed:
 			capture.loadingFailed(event.RequestID.String(), fmt.Errorf("network load failed: %s", event.ErrorText))
 		}
@@ -219,8 +226,15 @@ func browserFlags() []chromedp.ExecAllocatorOption {
 
 func denyDownloads() chromedp.Action {
 	return chromedp.ActionFunc(func(ctx context.Context) error {
-		browserContextID := chromedp.FromContext(ctx).BrowserContextID
-		return browser.SetDownloadBehavior(browser.SetDownloadBehaviorBehaviorDeny).WithBrowserContextID(browserContextID).Do(ctx)
+		state := chromedp.FromContext(ctx)
+		if state == nil || state.Browser == nil {
+			return errors.New("chromedp browser is not initialized")
+		}
+		action := browser.SetDownloadBehavior(browser.SetDownloadBehaviorBehaviorDeny)
+		if state.BrowserContextID != "" {
+			action = action.WithBrowserContextID(state.BrowserContextID)
+		}
+		return action.Do(cdp.WithExecutor(ctx, state.Browser))
 	})
 }
 

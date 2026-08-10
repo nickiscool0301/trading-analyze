@@ -35,3 +35,27 @@ _Avoid_: Aggregator, finance portal
 **Coverage Gap**:
 An expected Financial Report that has not been discovered or whose available Documents cannot yet be verified.
 _Avoid_: Missing filing, not filed
+
+**Collection Run**:
+An auditable attempt to discover, fetch, validate, and archive candidate Documents for one Source, Issuer, and date window.
+_Avoid_: Crawl, scrape job
+
+**Publication Candidate**:
+An unverified link discovered from a Source that may become a Publication after validation and classification.
+_Avoid_: Filing, document
+
+**Stored Object**:
+The immutable, content-addressed bytes of a validated Document in object storage, recorded with hash, media type, size, and malware scan status.
+_Avoid_: File upload, blob
+
+**Review Case**:
+An auditable record requiring human action, such as an invalid Document, blocked Source, uncertain classification, or Coverage Gap.
+_Avoid_: Error log, manual exception
+
+## Collection Constraints
+
+- A Financial Report is a logical business record; Documents, Report Revisions, Publications, and Stored Objects are separate evidence records.
+- A VN30 Universe Snapshot governs which Issuers are eligible at a specific date. A noncanonical snapshot is development-only and requires an explicit override.
+- Sources must be first-party exchange, regulator, or issuer investor-relations endpoints. Artifact downloads must remain within each Source's allowlist.
+- Validation happens before archival: enforce size and content checks, malware scanning, hashing, and immutable object storage before creating Documents and Publications.
+- Missing or inconsistent evidence becomes a Review Case or Coverage Gap. Do not silently discard it, mutate verified objects, or treat a successful download as a valid Financial Report.

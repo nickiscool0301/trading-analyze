@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/browser"
+	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
 	"trading-analyze/internal/adapters"
@@ -38,15 +39,15 @@ func (b ChromedpBrowser) Search(ctx context.Context, seedURL, ticker string, win
 	defer cancel()
 	allocCtx, allocCancel := chromedp.NewExecAllocator(ctx, browserFlags()...)
 	defer allocCancel()
-	browserCtx, browserCancel := chromedp.NewContext(allocCtx, chromedp.WithNewBrowserContext())
+	browserCtx, browserCancel := chromedp.NewContext(allocCtx)
 	defer browserCancel()
 	capture := newJSONCapture(browserCtx, pattern)
 	cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), time.Second)
 	defer cleanupCancel()
 	defer func() { _ = capture.stop(cleanupCtx) }()
 
-	if err := chromedp.Run(browserCtx, denyDownloads(), network.Enable(), chromedp.Navigate(seed.String()), chromedp.WaitReady("body")); err != nil {
-		return nil, err
+	if err := chromedp.Run(browserCtx, denyDownloads(), network.Enable(), chromedp.Navigate(seed.String()), chromedp.WaitReady("body"), chromedp.Poll(`document.querySelectorAll("input,select,textarea").length > 0`, nil, chromedp.WithPollingTimeout(10*time.Second))); err != nil {
+		return nil, fmt.Errorf("HOSE initial browser actions: %w", err)
 	}
 	initialSignature, err := pageSignature(browserCtx)
 	if err != nil {
@@ -55,10 +56,10 @@ func (b ChromedpBrowser) Search(ctx context.Context, seedURL, ticker string, win
 	initialCompleted := capture.completedCount()
 	capture.beginTransition(initialSignature)
 	if err := chromedp.Run(browserCtx, fillSearchForm(ticker, window)); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("HOSE search form: %w", err)
 	}
 	if err := waitForPageLifecycle(browserCtx, initialSignature, capture, initialCompleted, b.quietPeriod()); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("HOSE initial page lifecycle: %w", err)
 	}
 	seenPages := map[string]bool{}
 	for page := 0; page < b.maxPages(); page++ {
@@ -80,11 +81,11 @@ func (b ChromedpBrowser) Search(ctx context.Context, seedURL, ticker string, win
 			break
 		}
 		if err := waitForPageLifecycle(browserCtx, signature, capture, completedBeforeClick, b.quietPeriod()); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("HOSE pagination lifecycle: %w", err)
 		}
 	}
 	if err := capture.stop(browserCtx); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("HOSE response capture: %w", err)
 	}
 	return capture.result()
 }
@@ -98,7 +99,7 @@ func (b ChromedpBrowser) HTML(ctx context.Context, seedURL string) (string, erro
 	defer cancel()
 	allocCtx, allocCancel := chromedp.NewExecAllocator(ctx, browserFlags()...)
 	defer allocCancel()
-	browserCtx, browserCancel := chromedp.NewContext(allocCtx, chromedp.WithNewBrowserContext())
+	browserCtx, browserCancel := chromedp.NewContext(allocCtx)
 	defer browserCancel()
 	var html string
 	if err := chromedp.Run(browserCtx, denyDownloads(), network.Enable(), chromedp.Navigate(seed.String()), chromedp.WaitReady("body"), chromedp.OuterHTML("html", &html)); err != nil {
@@ -138,11 +139,12 @@ func searchDateValues(window adapters.DateWindow) (string, string) {
 
 func searchControlScript() string {
 	return `(() => {
-  const norm = v => (v || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const norm = v => (v || "").replace(/[Đđ]/g, "d").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   const bounded = el => { const group = el.closest("label,[role=group],fieldset,.form-group,.form-field"); return [el.getAttribute("aria-label"), el.getAttribute("placeholder"), el.getAttribute("name"), el.getAttribute("id"), el.labels && [...el.labels].map(x => x.textContent).join(" "), group && group.textContent.slice(0, 256), el.previousElementSibling && el.previousElementSibling.textContent, el.nextElementSibling && el.nextElementSibling.textContent].join(" "); };
-  const controls = [...document.querySelectorAll("input,select,textarea")].filter(el => !el.disabled);
+  const visible = el => { const style = getComputedStyle(el), rect = el.getBoundingClientRect(); return style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0; };
+  const controls = [...document.querySelectorAll("input,select,textarea")].filter(el => !el.disabled && visible(el));
   const score = (el, wanted) => { const aria = norm(el.getAttribute("aria-label")), placeholder = norm(el.getAttribute("placeholder")), label = norm(el.labels && [...el.labels].map(x => x.textContent).join(" ")), local = norm(bounded(el)); if (aria === wanted) return 400; if (placeholder === wanted) return 390; if (label === wanted) return 380; if (local === wanted) return 200; if (local.includes(wanted)) return 100; return 0; };
-  const find = wanted => { const scored = controls.map(el => ({el, score: score(el, wanted)})).filter(x => x.score > 0); const best = Math.max(0, ...scored.map(x => x.score)); const matches = scored.filter(x => x.score === best); if (matches.length !== 1) throw new Error("ambiguous HOSE form control"); return matches[0].el; };
+  const find = (wanted, optional = false) => { const scored = controls.map(el => ({el, score: score(el, wanted)})).filter(x => x.score > 0); if (scored.length === 0) { if (optional) return null; throw new Error("HOSE form control not found: " + wanted); } const best = Math.max(0, ...scored.map(x => x.score)); const matches = scored.filter(x => x.score === best); if (matches.length !== 1) throw new Error("ambiguous HOSE form control: " + wanted); return matches[0].el; };
   const set = (el, value) => {
     if (!el) throw new Error("HOSE search control missing");
     const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
@@ -151,7 +153,7 @@ func searchControlScript() string {
     el.dispatchEvent(new Event("input", {bubbles:true}));
     el.dispatchEvent(new Event("change", {bubbles:true}));
   };
-  set(find("ma chung khoan"), %q); set(find("tu ngay"), %q); set(find("den ngay"), %q);
+  const ticker = find("ma chung khoan", true); if (ticker) set(ticker, %q); set(find("tu ngay"), %q); set(find("den ngay"), %q);
   const button = [...document.querySelectorAll("button,input[type=submit],[role=button]")].find(el => [norm(el.textContent), norm(el.getAttribute("aria-label")), norm(el.value)].some(v => v === "xem ket qua" || v === "tim kiem"));
   if (!button) throw new Error("HOSE search submit control missing"); button.click();
 })()`
@@ -159,7 +161,7 @@ func searchControlScript() string {
 
 func pageSignature(ctx context.Context) (string, error) {
 	var value string
-	if err := chromedp.Evaluate(`document.body ? document.body.innerText : ""`, &value).Do(ctx); err != nil {
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`document.body ? document.body.innerText : ""`, &value)); err != nil {
 		return "", err
 	}
 	return value, nil
@@ -167,12 +169,12 @@ func pageSignature(ctx context.Context) (string, error) {
 
 func clickNextPage(ctx context.Context) (bool, error) {
 	var clicked bool
-	if err := chromedp.Evaluate(`(() => {
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => {
   const norm = v => (v || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   const controls = [...document.querySelectorAll("button,a,[role=button]")];
   const next = controls.find(el => { const text = norm(el.getAttribute("aria-label") || el.textContent); return /^(next|sau|>|»)$/.test(text) && !el.disabled && el.getAttribute("aria-disabled") !== "true"; });
   if (!next) return false; next.click(); return true;
-})()`, &clicked).Do(ctx); err != nil {
+})()`, &clicked)); err != nil {
 		return false, err
 	}
 	return clicked, nil
@@ -215,8 +217,15 @@ func browserFlags() []chromedp.ExecAllocatorOption {
 
 func denyDownloads() chromedp.Action {
 	return chromedp.ActionFunc(func(ctx context.Context) error {
-		id := chromedp.FromContext(ctx).BrowserContextID
-		return browser.SetDownloadBehavior(browser.SetDownloadBehaviorBehaviorDeny).WithBrowserContextID(id).Do(ctx)
+		state := chromedp.FromContext(ctx)
+		if state == nil || state.Browser == nil {
+			return errors.New("chromedp browser is not initialized")
+		}
+		action := browser.SetDownloadBehavior(browser.SetDownloadBehaviorBehaviorDeny)
+		if state.BrowserContextID != "" {
+			action = action.WithBrowserContextID(state.BrowserContextID)
+		}
+		return action.Do(cdp.WithExecutor(ctx, state.Browser))
 	})
 }
 
@@ -240,12 +249,18 @@ func newJSONCapture(ctx context.Context, pattern *regexp.Regexp) *jsonCapture {
 		switch event := event.(type) {
 		case *network.EventResponseReceived:
 			c.activity()
-			if pattern.MatchString(event.Response.URL) {
+			if pattern.MatchString(event.Response.URL) && event.Response.Status >= 200 && event.Response.Status < 300 && event.Response.Status != 204 {
 				c.received(event.RequestID.String())
 			}
 		case *network.EventLoadingFinished:
 			c.activity()
-			c.finished(event.RequestID.String(), func() ([]byte, error) { return network.GetResponseBody(event.RequestID).Do(ctx) })
+			c.finished(event.RequestID.String(), func() ([]byte, error) {
+				state := chromedp.FromContext(ctx)
+				if state == nil || state.Target == nil {
+					return nil, errors.New("chromedp target is not initialized")
+				}
+				return network.GetResponseBody(event.RequestID).Do(cdp.WithExecutor(ctx, state.Target))
+			})
 		case *network.EventLoadingFailed:
 			c.activity()
 			c.failed(event.RequestID.String(), errors.New(event.ErrorText))
