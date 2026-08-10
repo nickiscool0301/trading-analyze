@@ -61,7 +61,7 @@ func TestClamAVScanUsesINSTREAMFramingAndMapsClean(t *testing.T) {
 			serverErr <- fmt.Errorf("payload = %q", payload.Bytes())
 			return
 		}
-		_, err = io.WriteString(conn, "stream: OK\n")
+		_, err = io.WriteString(conn, "stream: OK\x00")
 		serverErr <- err
 	}()
 
@@ -107,8 +107,8 @@ func TestClamAVScanMapsFoundAndError(t *testing.T) {
 		answer string
 		want   ScanStatus
 	}{
-		{name: "infected", answer: "stream: FOUND\n", want: ScanInfected},
-		{name: "error", answer: "stream: ERROR\n", want: ScanError},
+		{name: "infected", answer: "stream: FOUND\x00", want: ScanInfected},
+		{name: "error", answer: "stream: ERROR\x00", want: ScanError},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -369,7 +369,7 @@ func TestClamAVWatcherDoesNotCloseReaderAfterNormalReturn(t *testing.T) {
 				}
 				_, _ = io.CopyN(io.Discard, reader, int64(size))
 			}
-			_, _ = io.WriteString(conn, "stream: OK\n")
+			_, _ = io.WriteString(conn, "stream: OK\x00")
 			cancel()
 		}()
 		reader := newReturnRaceReader()

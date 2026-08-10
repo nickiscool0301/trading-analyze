@@ -15,7 +15,7 @@ import (
 
 func NewPostgres(t *testing.T) (db *pgxpool.Pool) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Fatalf("Docker CLI prerequisite failed: %v", err)
@@ -51,11 +51,27 @@ func NewPostgres(t *testing.T) (db *pgxpool.Pool) {
 	if err != nil {
 		t.Fatal(fmt.Errorf("create PostgreSQL pool: %w", err))
 	}
-	if err := db.Ping(ctx); err != nil {
+	if err := pingPostgres(ctx, db); err != nil {
 		db.Close()
 		t.Fatal(fmt.Errorf("ping PostgreSQL: %w", err))
 	}
 	return db
+}
+
+func pingPostgres(ctx context.Context, db *pgxpool.Pool) error {
+	var lastErr error
+	for {
+		if err := db.Ping(ctx); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%w: last error: %v", ctx.Err(), lastErr)
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
 }
 
 func isDockerUnavailable(err error) bool {

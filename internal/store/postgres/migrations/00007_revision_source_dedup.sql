@@ -1,4 +1,5 @@
 -- +goose Up
+-- +goose StatementBegin
 DO $$
 DECLARE
   duplicate_groups bigint;
@@ -26,6 +27,7 @@ BEGIN
       HINT = 'Remediate duplicate revisions and preserve publication/document chains, then rerun migrations.';
   END IF;
 END $$;
+-- +goose StatementEnd
 
 CREATE UNIQUE INDEX report_revision_original_identity ON report_revisions (financial_report_id) WHERE revision_kind = 'original';
 CREATE UNIQUE INDEX report_revision_correction_identity ON report_revisions (financial_report_id, supersedes_revision_id) WHERE revision_kind = 'correction' AND supersedes_revision_id IS NOT NULL;

@@ -68,6 +68,21 @@ func scanIssuer(row rowScanner) (domain.Issuer, error) {
 	return out, nil
 }
 
+func scanIssuerWithTicker(row rowScanner) (domain.Issuer, error) {
+	var out domain.Issuer
+	var month, day int16
+	var scopes []string
+	if err := row.Scan(&out.ID, &out.LegalName, &month, &day, &scopes, &out.Ticker); err != nil {
+		return domain.Issuer{}, err
+	}
+	out.FiscalYearEndMonth, out.FiscalYearEndDay = time.Month(month), int(day)
+	out.ExpectedScopes = make([]domain.ReportScope, len(scopes))
+	for i := range scopes {
+		out.ExpectedScopes[i] = domain.ReportScope(scopes[i])
+	}
+	return out, nil
+}
+
 func scanReview(row rowScanner) (domain.ReviewCase, error) {
 	var out domain.ReviewCase
 	var details, resolution []byte

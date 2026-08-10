@@ -157,7 +157,19 @@ func (r *Repository) AllSources(ctx context.Context, now time.Time) ([]domain.So
 }
 
 func (r *Repository) IssuerAt(ctx context.Context, ticker string, asOf time.Time) (domain.Issuer, error) {
-	return scanIssuer(r.pool.QueryRow(ctx, `SELECT i.id, i.legal_name, i.fiscal_year_end_month, i.fiscal_year_end_day, i.expected_scopes FROM issuers i JOIN issuer_identifiers x ON x.issuer_id=i.id WHERE x.kind='ticker' AND upper(trim(x.value))=upper(trim($1)) AND x.valid_from <= $2::date AND (x.valid_to IS NULL OR x.valid_to >= $2::date) ORDER BY x.valid_from DESC LIMIT 1`, ticker, asOf.UTC().Format("2006-01-02")))
+	var issuer domain.Issuer
+	var month, day int16
+	var scopes []string
+	err := r.pool.QueryRow(ctx, `SELECT i.id, i.legal_name, i.fiscal_year_end_month, i.fiscal_year_end_day, i.expected_scopes, x.value FROM issuers i JOIN issuer_identifiers x ON x.issuer_id=i.id WHERE x.kind='ticker' AND upper(trim(x.value))=upper(trim($1)) AND x.valid_from <= $2::date AND (x.valid_to IS NULL OR x.valid_to >= $2::date) ORDER BY x.valid_from DESC LIMIT 1`, ticker, asOf.UTC().Format("2006-01-02")).Scan(&issuer.ID, &issuer.LegalName, &month, &day, &scopes, &issuer.Ticker)
+	if err != nil {
+		return domain.Issuer{}, err
+	}
+	issuer.FiscalYearEndMonth, issuer.FiscalYearEndDay = time.Month(month), int(day)
+	issuer.ExpectedScopes = make([]domain.ReportScope, len(scopes))
+	for i := range scopes {
+		issuer.ExpectedScopes[i] = domain.ReportScope(scopes[i])
+	}
+	return issuer, nil
 }
 
 func (r *Repository) IssuerByID(ctx context.Context, id string) (domain.Issuer, error) {
@@ -167,7 +179,14 @@ func (r *Repository) IssuerByID(ctx context.Context, id string) (domain.Issuer, 
 func (r *Repository) SourceIssuer(ctx context.Context, source domain.Source, asOf time.Time) (domain.Issuer, error) {
 	ticker := strings.ToUpper(strings.TrimSpace(source.Ticker))
 	if ticker == "" && source.IssuerID != "" {
-		return scanIssuer(r.pool.QueryRow(ctx, `SELECT id, legal_name, fiscal_year_end_month, fiscal_year_end_day, expected_scopes FROM issuers WHERE id=$1`, source.IssuerID))
+		return scanIssuerWithTicker(r.pool.QueryRow(ctx, `SELECT i.id, i.legal_name, i.fiscal_year_end_month, i.fiscal_year_end_day, i.expected_scopes, COALESCE(x.value, '')
+FROM issuers i
+LEFT JOIN LATERAL (
+  SELECT value FROM issuer_identifiers
+  WHERE issuer_id=i.id AND kind='ticker' AND valid_from <= $2::date AND (valid_to IS NULL OR valid_to >= $2::date)
+  ORDER BY valid_from DESC LIMIT 1
+) x ON true
+WHERE i.id=$1`, source.IssuerID, asOf.UTC().Format("2006-01-02")))
 	}
 	if ticker == "" {
 		return domain.Issuer{}, fmt.Errorf("%w: source %s has no ticker hint", ErrSourceIssuerMapping, source.ID)
@@ -180,13 +199,13 @@ func (r *Repository) SourceIssuer(ctx context.Context, source domain.Source, asO
 	if err := lockEvidence(ctx, tx); err != nil {
 		return domain.Issuer{}, err
 	}
-	rows, err := tx.Query(ctx, `SELECT i.id, i.legal_name, i.fiscal_year_end_month, i.fiscal_year_end_day, i.expected_scopes FROM issuers i JOIN issuer_identifiers x ON x.issuer_id=i.id WHERE x.kind='ticker' AND upper(trim(x.value))=$1 AND x.valid_from <= $2::date AND (x.valid_to IS NULL OR x.valid_to >= $2::date) ORDER BY i.id`, ticker, asOf.UTC().Format("2006-01-02"))
+	rows, err := tx.Query(ctx, `SELECT i.id, i.legal_name, i.fiscal_year_end_month, i.fiscal_year_end_day, i.expected_scopes, x.value FROM issuers i JOIN issuer_identifiers x ON x.issuer_id=i.id WHERE x.kind='ticker' AND upper(trim(x.value))=$1 AND x.valid_from <= $2::date AND (x.valid_to IS NULL OR x.valid_to >= $2::date) ORDER BY i.id`, ticker, asOf.UTC().Format("2006-01-02"))
 	if err != nil {
 		return domain.Issuer{}, err
 	}
 	var matches []domain.Issuer
 	for rows.Next() {
-		issuer, scanErr := scanIssuer(rows)
+		issuer, scanErr := scanIssuerWithTicker(rows)
 		if scanErr != nil {
 			rows.Close()
 			return domain.Issuer{}, scanErr

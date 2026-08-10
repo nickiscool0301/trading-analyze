@@ -123,7 +123,8 @@ func (c ClamAV) Scan(ctx context.Context, r io.Reader) (ScanStatus, error) {
 	if _, err := conn.Write([]byte{0, 0, 0, 0}); err != nil {
 		return ScanError, scanContextError(ctx, err)
 	}
-	response, err := bufio.NewReader(conn).ReadString('\n')
+	// The z-prefixed protocol uses NUL-terminated responses.
+	response, err := bufio.NewReader(conn).ReadString('\x00')
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ScanError, ctxErr
@@ -133,12 +134,13 @@ func (c ClamAV) Scan(ctx context.Context, r io.Reader) (ScanStatus, error) {
 		}
 		return ScanError, scanContextError(ctx, err)
 	}
+	response = strings.TrimSuffix(response, "\x00")
 	switch {
-	case strings.HasSuffix(response, " OK\n"):
+	case strings.HasSuffix(response, " OK"):
 		return ScanClean, nil
-	case strings.HasSuffix(response, " FOUND\n"):
+	case strings.HasSuffix(response, " FOUND"):
 		return ScanInfected, nil
-	case strings.HasSuffix(response, " ERROR\n"):
+	case strings.HasSuffix(response, " ERROR"):
 		return ScanError, nil
 	default:
 		return ScanError, fmt.Errorf("clamav: unexpected response %q", response)

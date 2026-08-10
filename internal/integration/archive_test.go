@@ -203,10 +203,11 @@ func startArchiveEnvironmentWithCanonical(t *testing.T, fixture FixtureSource, c
 		t.Fatal(err)
 	}
 	minioCfg, client := testutil.NewMinIOWithConfig(t)
-	suffix := strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-"))
+	nameHash := sha256.Sum256([]byte(t.Name()))
+	suffix := hex.EncodeToString(nameHash[:])[:16]
 	clam := testutil.NewClamAV(t)
 	repo := postgres.New(db)
-	issuer, err := repo.UpsertIssuer(ctx, domain.Issuer{LegalName: "Hoa Phat Group", Ticker: "HPG"})
+	issuer, err := repo.UpsertIssuer(ctx, domain.Issuer{LegalName: "Hoa Phat Group"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +218,7 @@ func startArchiveEnvironmentWithCanonical(t *testing.T, fixture FixtureSource, c
 	minioCfg.VerifiedBucket, minioCfg.QuarantineBucket = "verified-"+suffix, "quarantine-"+suffix
 	minioCfg.ClamAVAddress = clam.Address()
 	sources := []domain.Source{
-		{ID: "fixture-ir", Ticker: "HPG", OwnerKind: domain.SourceIssuerIR, Name: "Fixture issuer IR", SeedURL: fixture.Server.URL + "/reports", AdapterKind: domain.AdapterHTML, Cadence: "weekly", AllowedArtifactHosts: []string{"127.0.0.1"}, Enabled: true},
+		{ID: "fixture-ir", IssuerID: issuer.ID, Ticker: "HPG", OwnerKind: domain.SourceIssuerIR, Name: "Fixture issuer IR", SeedURL: fixture.Server.URL + "/reports", AdapterKind: domain.AdapterHTML, Cadence: "weekly", AllowedArtifactHosts: []string{"127.0.0.1"}, Enabled: true},
 		{ID: "fixture-hose", OwnerKind: domain.SourceExchange, Name: "Fixture HOSE", SeedURL: fixture.Server.URL + "/hose", AdapterKind: domain.AdapterHOSEDisclosures, Cadence: "daily", AllowedArtifactHosts: []string{"127.0.0.1"}, Enabled: true},
 	}
 	fetcher := fetch.New(minioCfg, fetch.WithHTTPClient(http.DefaultClient))
@@ -234,7 +235,9 @@ func startArchiveEnvironmentWithCanonical(t *testing.T, fixture FixtureSource, c
 			t.Errorf("close app: %v", err)
 		}
 	})
-	if _, err := repo.CreateUniverseSnapshot(ctx, domain.UniverseSnapshot{Name: "VN30", AnnouncedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), EffectiveFrom: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), EvidenceURL: "https://hose.example/evidence.pdf", EvidenceSHA256: strings.Repeat("a", 64), Canonical: canonical, Members: []domain.Issuer{issuer}}); err != nil {
+	member := issuer
+	member.Ticker = "HPG"
+	if _, err := repo.CreateUniverseSnapshot(ctx, domain.UniverseSnapshot{Name: "VN30", AnnouncedAt: time.Date(2024, 12, 15, 0, 0, 0, 0, time.UTC), EffectiveFrom: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), EvidenceURL: "https://hose.example/evidence.pdf", EvidenceSHA256: strings.Repeat("a", 64), Canonical: canonical, Members: []domain.Issuer{member}}); err != nil {
 		t.Fatal(err)
 	}
 	store, err := object.NewWithClient(ctx, client, minioCfg.VerifiedBucket, minioCfg.QuarantineBucket)
