@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/url"
 	"regexp"
@@ -118,8 +120,8 @@ func (a *DisclosureAdapter) Discover(ctx context.Context, source domain.Source, 
 			logger.Info("adapter discover completed", "candidate_count", len(items))
 		}
 	}()
-	if a == nil || a.browser == nil {
-		return nil, errors.New("nil disclosure browser")
+	if a == nil {
+		return nil, errors.New("nil disclosure adapter")
 	}
 	seed, err := validateURL(source.SeedURL)
 	if err != nil {
@@ -127,6 +129,15 @@ func (a *DisclosureAdapter) Discover(ctx context.Context, source domain.Source, 
 	}
 	if strings.TrimSpace(issuer.Ticker) == "" {
 		return nil, errors.New("issuer ticker is required")
+	}
+	if isOfficialHOSE(seed) {
+		if a.fetcher == nil {
+			return nil, errors.New("nil fetcher")
+		}
+		return a.discoverCurrentAPI(ctx, source, issuer, window)
+	}
+	if a.browser == nil {
+		return nil, errors.New("nil disclosure browser")
 	}
 	bodies, err := a.browser.Search(ctx, source.SeedURL, issuer.Ticker, window, regexp.MustCompile(`(?i)/(disclosure|news|article|issuer)/`))
 	if err != nil {
@@ -167,6 +178,177 @@ func (a *DisclosureAdapter) Discover(ctx context.Context, source domain.Source, 
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ArtifactURL < items[j].ArtifactURL })
 	return items, nil
+}
+
+const (
+	listingAPIBase = "https://api.hsx.vn/l/api/v1/1"
+	newsAPIBase    = "https://api.hsx.vn/n/api/v1/1"
+	mediaAPIBase   = "https://api.hsx.vn/m/api/v1/1"
+	staticFileBase = "https://staticfile.hsx.vn/"
+)
+
+type apiEnvelope[T any] struct {
+	Success bool `json:"success"`
+	Data    T    `json:"data"`
+}
+
+type securityLookupData struct {
+	List []struct {
+		ID   int64  `json:"id"`
+		Code string `json:"code"`
+	} `json:"list"`
+}
+
+type newsListData struct {
+	List   []hoseNews `json:"list"`
+	Paging struct {
+		TotalPages int `json:"totalPages"`
+	} `json:"paging"`
+}
+
+type hoseNews struct {
+	ID         int64  `json:"id"`
+	Title      string `json:"title"`
+	PostedDate int64  `json:"postedDate"`
+}
+
+type mediaListData struct {
+	List []hoseMedia `json:"list"`
+}
+
+type hoseMedia struct {
+	FileName string `json:"fileName"`
+	FileType string `json:"fileType"`
+	FilePath string `json:"filePath"`
+}
+
+func isOfficialHOSE(seed *url.URL) bool {
+	host := normalizeHost(seed.Hostname())
+	return host == "hsx.vn" || host == "www.hsx.vn"
+}
+
+func (a *DisclosureAdapter) discoverCurrentAPI(ctx context.Context, source domain.Source, issuer domain.Issuer, window adapters.DateWindow) ([]domain.Candidate, error) {
+	securityID, err := a.lookupSecurityID(ctx, issuer.Ticker)
+	if err != nil {
+		return nil, err
+	}
+	news, err := a.listNews(ctx, securityID, window)
+	if err != nil {
+		return nil, err
+	}
+	allowed := allowedHosts(source)
+	seen := make(map[string]bool)
+	items := make([]domain.Candidate, 0)
+	for _, entry := range news {
+		if !ir.HasFinancialStatementToken(entry.Title) {
+			continue
+		}
+		publishedAt := time.Unix(entry.PostedDate, 0).UTC()
+		if !withinWindow(publishedAt, window) {
+			continue
+		}
+		media, err := a.listMedia(ctx, entry.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, attachment := range media {
+			artifactURL, artifact, ok := staticArtifactURL(attachment)
+			if !ok || !allowed[normalizeHost(artifact.Hostname())] || seen[artifactURL] {
+				continue
+			}
+			seen[artifactURL] = true
+			items = append(items, domain.Candidate{
+				SourceID: source.ID, IssuerID: issuer.ID, PublishedAt: &publishedAt,
+				LandingURL: source.SeedURL, ArtifactURL: artifactURL, OriginalTitle: entry.Title,
+				Metadata: map[string]any{"published_at": publishedAt.Format(time.RFC3339), "news_id": entry.ID},
+			})
+		}
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].ArtifactURL < items[j].ArtifactURL })
+	return items, nil
+}
+
+func (a *DisclosureAdapter) lookupSecurityID(ctx context.Context, ticker string) (int64, error) {
+	var data securityLookupData
+	if err := a.getAPIJSON(ctx, listingAPIBase+"/securities/stock?"+url.Values{"code": []string{normalizeTicker(ticker)}}.Encode(), &data); err != nil {
+		return 0, fmt.Errorf("lookup HOSE security %s: %w", ticker, err)
+	}
+	for _, security := range data.List {
+		if security.ID > 0 && normalizeTicker(security.Code) == normalizeTicker(ticker) {
+			return security.ID, nil
+		}
+	}
+	return 0, fmt.Errorf("HOSE security not found for ticker %s", ticker)
+}
+
+func (a *DisclosureAdapter) listNews(ctx context.Context, securityID int64, window adapters.DateWindow) ([]hoseNews, error) {
+	news := make([]hoseNews, 0)
+	for page := 1; ; page++ {
+		query := url.Values{"pageIndex": []string{fmt.Sprint(page)}, "pageSize": []string{"100"}, "startDate": []string{calendarDateUTC(window.From).Format("2006-01-02")}, "endDate": []string{calendarDateUTC(window.To).Format("2006-01-02")}}
+		var data newsListData
+		endpoint := fmt.Sprintf("%s/news/securities/%d/1?%s", newsAPIBase, securityID, query.Encode())
+		if err := a.getAPIJSON(ctx, endpoint, &data); err != nil {
+			return nil, fmt.Errorf("list HOSE disclosures for security %d: %w", securityID, err)
+		}
+		news = append(news, data.List...)
+		if data.Paging.TotalPages <= page || len(data.List) == 0 {
+			return news, nil
+		}
+	}
+}
+
+func (a *DisclosureAdapter) listMedia(ctx context.Context, newsID int64) ([]hoseMedia, error) {
+	var data mediaListData
+	endpoint := fmt.Sprintf("%s/mediafiles/1/%d?pageIndex=1&pageSize=100&year=0", mediaAPIBase, newsID)
+	if err := a.getAPIJSON(ctx, endpoint, &data); err != nil {
+		return nil, fmt.Errorf("list HOSE media for news %d: %w", newsID, err)
+	}
+	return data.List, nil
+}
+
+func (a *DisclosureAdapter) getAPIJSON(ctx context.Context, endpoint string, out any) error {
+	response, err := a.fetcher.Get(fetch.WithAllowedHosts(ctx, []string{"api.hsx.vn"}), endpoint)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return fmt.Errorf("unexpected HTTP status %d", response.StatusCode)
+	}
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return err
+	}
+	var envelope apiEnvelope[json.RawMessage]
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return err
+	}
+	if !envelope.Success {
+		return errors.New("HOSE API returned an unsuccessful response")
+	}
+	return json.Unmarshal(envelope.Data, out)
+}
+
+func staticArtifactURL(media hoseMedia) (string, *url.URL, bool) {
+	if !strings.EqualFold(strings.TrimSpace(media.FileType), ".pdf") {
+		return "", nil, false
+	}
+	path := strings.TrimPrefix(strings.TrimSpace(media.FilePath), "~/")
+	if path == "" || strings.HasPrefix(path, "/") {
+		return "", nil, false
+	}
+	base, _ := url.Parse(staticFileBase)
+	base.Path += path
+	return base.String(), base, true
+}
+
+func allowedHosts(source domain.Source) map[string]bool {
+	seed, _ := validateURL(source.SeedURL)
+	allowed := map[string]bool{normalizeHost(seed.Hostname()): true}
+	for _, host := range source.AllowedArtifactHosts {
+		allowed[normalizeHost(host)] = true
+	}
+	return allowed
 }
 
 func (a *DisclosureAdapter) Fetch(ctx context.Context, source domain.Source, candidate domain.Candidate) (adapters.FetchedDocument, error) {
