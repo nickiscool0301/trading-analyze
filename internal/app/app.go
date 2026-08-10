@@ -286,8 +286,8 @@ func startupContext(parent context.Context, timeout time.Duration) (context.Cont
 func defaultBrowserHealth(ctx context.Context) error {
 	allocCtx, cancel := chromedp.NewExecAllocator(ctx, browserHealthFlags()...)
 	defer cancel()
-	browserCtx, cancel := chromedp.NewContext(allocCtx)
-	defer cancel()
+	browserCtx, browserCancel := chromedp.NewContext(allocCtx)
+	defer browserCancel()
 	return chromedp.Run(browserCtx)
 }
 
