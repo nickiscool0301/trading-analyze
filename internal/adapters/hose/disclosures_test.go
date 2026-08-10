@@ -24,7 +24,7 @@ func TestDisclosureAdapterFindsTickerReportsInWindow(t *testing.T) {
 	browser := &browserStub{jsonBodies: [][]byte{payload}}
 	adapter := NewDisclosureAdapter(browser, fetcherStub{})
 	items, err := adapter.Discover(context.Background(),
-		domain.Source{ID: "hose-disclosures", SeedURL: "https://www.hsx.vn/vi/quy-dinh-hose/cong-bo-thong-tin", AllowedArtifactHosts: []string{"staticfile.hsx.vn"}},
+		domain.Source{ID: "hose-disclosures", SeedURL: "https://hose.example/vi/thong-tin-cong-bo", AllowedArtifactHosts: []string{"staticfile.hsx.vn"}},
 		domain.Issuer{ID: "issuer-hpg", Ticker: "HPG"},
 		adapters.DateWindow{From: date(2025, 1, 1), To: date(2025, 12, 31, 23, 59, 59)},
 	)
@@ -41,7 +41,7 @@ func TestDisclosureAdapterFindsTickerReportsInWindow(t *testing.T) {
 		t.Fatalf("artifact order = %v", got)
 	}
 	for _, item := range items {
-		if item.SourceID != "hose-disclosures" || item.IssuerID != "issuer-hpg" || item.LandingURL != "https://www.hsx.vn/vi/quy-dinh-hose/cong-bo-thong-tin" || item.ArtifactURL == "" {
+		if item.SourceID != "hose-disclosures" || item.IssuerID != "issuer-hpg" || item.LandingURL != "https://hose.example/vi/thong-tin-cong-bo" || item.ArtifactURL == "" {
 			t.Fatalf("incomplete candidate: %+v", item)
 		}
 		if strings.Contains(item.LandingURL, "api") {
@@ -56,6 +56,35 @@ func TestDisclosureAdapterFindsTickerReportsInWindow(t *testing.T) {
 	}
 	if !items[0].PublishedAt.Equal(time.Date(2025, 3, 31, 3, 0, 0, 0, time.UTC)) {
 		t.Fatalf("published timestamp = %v", items[0].PublishedAt)
+	}
+}
+
+func TestDisclosureAdapterUsesCurrentOfficialHOSEAPIs(t *testing.T) {
+	fetcher := &apiFetcherStub{responses: map[string]string{
+		"/l/api/v1/1/securities/stock?":       `{"success":true,"data":{"list":[{"id":2458,"code":"HPG"}]}}`,
+		"/n/api/v1/1/news/securities/2458/1?": `{"success":true,"data":{"list":[{"id":101,"title":"HPG: BCTC Q2 2025","postedDate":1751328000},{"id":102,"title":"HPG: Nghị quyết HĐQT","postedDate":1751328000}],"paging":{"totalPages":1}}}`,
+		"/m/api/v1/1/mediafiles/1/101?":       `{"success":true,"data":{"list":[{"fileName":"HPG BCTC Q2.pdf","fileType":".pdf","filePath":"~/Uploads/HPG BCTC Q2.pdf"},{"fileName":"readme.txt","fileType":".txt","filePath":"~/Uploads/readme.txt"}]}}`,
+	}}
+	items, err := NewDisclosureAdapter(nil, fetcher).Discover(context.Background(),
+		domain.Source{ID: "hose-disclosures", SeedURL: "https://www.hsx.vn/vi/thong-tin-cong-bo", AllowedArtifactHosts: []string{"staticfile.hsx.vn"}},
+		domain.Issuer{ID: "issuer-hpg", Ticker: "HPG"},
+		adapters.DateWindow{From: date(2025, 1, 1), To: date(2025, 12, 31)},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("candidates = %+v", items)
+	}
+	item := items[0]
+	if item.ArtifactURL != "https://staticfile.hsx.vn/Uploads/HPG%20BCTC%20Q2.pdf" || item.LandingURL != "https://www.hsx.vn/vi/thong-tin-cong-bo" {
+		t.Fatalf("candidate = %+v", item)
+	}
+	if item.PublishedAt == nil || !item.PublishedAt.Equal(time.Unix(1751328000, 0).UTC()) || item.Metadata["news_id"] != int64(101) {
+		t.Fatalf("candidate metadata = %+v", item)
+	}
+	if len(fetcher.requests) != 3 || strings.Contains(strings.Join(fetcher.requests, "\n"), "/mediafiles/1/102") {
+		t.Fatalf("API requests = %v", fetcher.requests)
 	}
 }
 
@@ -192,7 +221,7 @@ func TestSourceDriftPreservesHTMLFingerprintError(t *testing.T) {
 }
 
 func disclosureSource() domain.Source {
-	return domain.Source{ID: "hose-disclosures", SeedURL: "https://www.hsx.vn/vi/quy-dinh-hose/cong-bo-thong-tin", AllowedArtifactHosts: []string{"staticfile.hsx.vn"}}
+	return domain.Source{ID: "hose-disclosures", SeedURL: "https://hose.example/vi/thong-tin-cong-bo", AllowedArtifactHosts: []string{"staticfile.hsx.vn"}}
 }
 
 func fullWindow() adapters.DateWindow {
@@ -241,6 +270,21 @@ type fetcherStub struct{}
 
 func (fetcherStub) Get(context.Context, string) (fetch.Response, error) {
 	return fetch.Response{Body: io.NopCloser(strings.NewReader("pdf")), StatusCode: http.StatusOK}, nil
+}
+
+type apiFetcherStub struct {
+	responses map[string]string
+	requests  []string
+}
+
+func (f *apiFetcherStub) Get(_ context.Context, rawURL string) (fetch.Response, error) {
+	f.requests = append(f.requests, rawURL)
+	for prefix, body := range f.responses {
+		if strings.Contains(rawURL, prefix) {
+			return fetch.Response{Body: io.NopCloser(strings.NewReader(body)), StatusCode: http.StatusOK}, nil
+		}
+	}
+	return fetch.Response{}, errors.New("unexpected API URL: " + rawURL)
 }
 
 var _ json.Marshaler = (*json.RawMessage)(nil)
