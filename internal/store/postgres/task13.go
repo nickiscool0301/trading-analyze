@@ -217,6 +217,25 @@ WHERE i.id=$1`, source.IssuerID, asOf.UTC().Format("2006-01-02")))
 		return domain.Issuer{}, err
 	}
 	rows.Close()
+	if len(matches) == 0 {
+		rows, err = tx.Query(ctx, `SELECT i.id, i.legal_name, i.fiscal_year_end_month, i.fiscal_year_end_day, i.expected_scopes, x.value FROM issuers i JOIN issuer_identifiers x ON x.issuer_id=i.id WHERE x.kind='ticker' AND upper(trim(x.value))=$1 ORDER BY i.id`, ticker)
+		if err != nil {
+			return domain.Issuer{}, err
+		}
+		for rows.Next() {
+			issuer, scanErr := scanIssuerWithTicker(rows)
+			if scanErr != nil {
+				rows.Close()
+				return domain.Issuer{}, scanErr
+			}
+			matches = append(matches, issuer)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return domain.Issuer{}, err
+		}
+		rows.Close()
+	}
 	if len(matches) != 1 {
 		return domain.Issuer{}, fmt.Errorf("%w: source %s ticker %s matched %d issuers", ErrSourceIssuerMapping, source.ID, ticker, len(matches))
 	}
@@ -357,7 +376,7 @@ func (r *Repository) ReconcileOrphans(ctx context.Context) (OrphanCounts, error)
 }
 
 const adoptUnattachedReviewQuery = `INSERT INTO review_cases (kind, status, details)
-SELECT 'invalid_document', 'open', jsonb_build_object('object_key', $1, 'sha256', $2, 'reason', 'verified object adopted without document linkage')
+SELECT 'invalid_document', 'open', jsonb_build_object('object_key', $1::text, 'sha256', $2::text, 'reason', 'verified object adopted without document linkage')
 WHERE NOT EXISTS (SELECT 1 FROM documents WHERE object_sha256=$2)
   AND NOT EXISTS (SELECT 1 FROM review_cases WHERE kind='invalid_document' AND status='open' AND details->>'object_key'=$1 AND details->>'reason'='verified object adopted without document linkage')`
 
@@ -385,7 +404,7 @@ func (r *Repository) ReconcileOrphansWithObjects(ctx context.Context, objects []
 			if err != nil {
 				return out, err
 			}
-			rows, err := tx.Exec(ctx, `INSERT INTO review_cases (kind, status, details) SELECT 'invalid_document', 'open', $1 WHERE NOT EXISTS (SELECT 1 FROM review_cases WHERE kind='invalid_document' AND status='open' AND details->>'object_key'=$2 AND details->>'reason'='verified object failed content verification')`, detailsJSON, verified.Key)
+			rows, err := tx.Exec(ctx, `INSERT INTO review_cases (kind, status, details) SELECT 'invalid_document', 'open', $1::jsonb WHERE NOT EXISTS (SELECT 1 FROM review_cases WHERE kind='invalid_document' AND status='open' AND details->>'object_key'=$2::text AND details->>'reason'='verified object failed content verification')`, detailsJSON, verified.Key)
 			if err != nil {
 				return out, err
 			}

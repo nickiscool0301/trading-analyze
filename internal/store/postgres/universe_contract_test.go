@@ -35,6 +35,11 @@ func TestUniverseSyncRejectsMultipleMatchingIssuerIDs(t *testing.T) {
 	repo, db := newTestRepositoryAndPool(t)
 	first := repoIssuer(t, repo)
 	second := repoIssuer(t, repo)
+	// This fixture represents legacy-corrupt overlapping history. Production
+	// migrations keep these exclusion constraints enabled.
+	if _, err := db.Exec(context.Background(), `ALTER TABLE issuer_identifiers DROP CONSTRAINT IF EXISTS issuer_identifiers_ticker_no_overlap; DROP INDEX IF EXISTS issuer_identifiers_ticker_owner`); err != nil {
+		t.Fatal(err)
+	}
 	firstDate := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	secondDate := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 	if _, err := db.Exec(context.Background(), `INSERT INTO issuer_identifiers (issuer_id, kind, value, valid_from) VALUES ($1, 'ticker', 'DUP', $3), ($2, 'ticker', 'DUP', $4)`, first.ID, second.ID, firstDate, secondDate); err != nil {

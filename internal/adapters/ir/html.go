@@ -76,6 +76,9 @@ func (a *HTMLAdapter) Discover(ctx context.Context, source domain.Source, issuer
 	if err != nil {
 		return nil, err
 	}
+	if len(items) == 0 && blockedPage(body) {
+		return nil, fmt.Errorf("%w: challenge or CAPTCHA page", adapters.ErrAccessBlocked)
+	}
 	seenPages := map[string]bool{source.SeedURL: true}
 	pageURLs := paginationLinks(source.SeedURL, body)
 	for page := 0; page < maxIRPaginationPages-1 && len(pageURLs) > 0; page++ {
@@ -166,6 +169,16 @@ func attr(selection *goquery.Selection, name string) string {
 
 func containsPaginationMarker(value string) bool {
 	for _, marker := range []string{"next", "older", "trang sau", "trang tiep", "tiep theo", "›", "»"} {
+		if strings.Contains(value, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func blockedPage(body []byte) bool {
+	value := strings.ToLower(string(body))
+	for _, marker := range []string{"captcha", "recaptcha", "access denied", "challenge-platform", "cf-chl-"} {
 		if strings.Contains(value, marker) {
 			return true
 		}

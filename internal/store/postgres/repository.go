@@ -255,6 +255,16 @@ func syncUniverseTx(ctx context.Context, tx pgx.Tx, snapshot domain.UniverseSnap
 			return domain.UniverseSnapshot{}, fmt.Errorf("update issuer: %w", err)
 		}
 		for kind, value := range map[string]string{"ticker": member.Ticker, "venue": member.Venue} {
+			if value == "" {
+				continue
+			}
+			owned, err := identifierRangeOwned(tx, ctx, issuer.ID, kind, value, snapshot.EffectiveFrom, snapshot.EffectiveTo)
+			if err != nil {
+				return domain.UniverseSnapshot{}, err
+			}
+			if owned {
+				continue
+			}
 			if err := validateIdentifierRange(tx, ctx, kind, value, issuer.ID, snapshot.EffectiveFrom, snapshot.EffectiveTo); err != nil {
 				return domain.UniverseSnapshot{}, err
 			}
@@ -341,6 +351,17 @@ RETURNING id, name, announced_at, effective_from, effective_to, evidence_url, ev
 	}
 	out.Members = resolved
 	return out, nil
+}
+
+func identifierRangeOwned(tx pgx.Tx, ctx context.Context, issuerID, kind, value string, validFrom time.Time, validTo *time.Time) (bool, error) {
+	var owned bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (
+SELECT 1 FROM issuer_identifiers
+WHERE issuer_id=$1 AND kind=$2 AND value=$3
+  AND valid_from <= $4::date
+  AND (valid_to IS NULL OR ($5::date IS NOT NULL AND valid_to >= $5::date))
+)`, issuerID, kind, value, validFrom, validTo).Scan(&owned)
+	return owned, err
 }
 
 func resolveIssuerAt(tx pgx.Tx, ctx context.Context, member domain.Issuer, effectiveFrom time.Time, effectiveTo *time.Time) (domain.Issuer, error) {
@@ -583,6 +604,9 @@ func createRevisionTx(ctx context.Context, tx pgx.Tx, revision domain.ReportRevi
 		query += ` ORDER BY published_at DESC NULLS LAST, id DESC LIMIT 1`
 		var existing domain.ReportRevision
 		if err := tx.QueryRow(ctx, query, args...).Scan(&existing.ID, &existing.FinancialReportID, &existing.RevisionKind, &existing.PublishedAt, &existing.SupersedesRevisionID); err == nil {
+			if revision.ID != "" && revision.ID != existing.ID {
+				return domain.ReportRevision{}, ErrIdentityConflict
+			}
 			return existing, nil
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return domain.ReportRevision{}, fmt.Errorf("find existing report revision: %w", err)
@@ -1095,13 +1119,13 @@ LEFT JOIN (publications p JOIN sources s ON s.id=p.source_id AND s.owner_kind IN
 	byKey := map[string]*coverage.ReportEvidence{}
 	for rows.Next() {
 		var e coverage.ReportEvidence
-		var documentID, documentRevisionID, objectSHA, mediaType, objectKey, scanStatus, language *string
+		var documentID, documentRevisionID, documentObjectSHA, objectSHA, mediaType, objectKey, scanStatus, language *string
 		var byteLength *int64
 		var pID, pSource, pDoc, landing, artifact, finalURL, title, category *string
 		var pPublished, retrieved *time.Time
 		var rawHeaders []byte
 		var sourceKind, sourceIssuer *string
-		if err := rows.Scan(&e.Report.ID, &e.Report.IssuerID, &e.Report.FiscalPeriodEnd, &e.Report.PeriodKind, &e.Report.ReportType, &e.Report.Scope, &e.Report.Assurance, &e.Revision.ID, &e.Revision.FinancialReportID, &e.Revision.RevisionKind, &e.Revision.PublishedAt, &e.Revision.SupersedesRevisionID, &documentID, &documentRevisionID, &objectSHA, &language, &mediaType, &byteLength, &objectKey, &scanStatus, &pID, &pSource, &pDoc, &landing, &artifact, &finalURL, &pPublished, &retrieved, &title, &category, &rawHeaders, &sourceKind, &sourceIssuer); err != nil {
+		if err := rows.Scan(&e.Report.ID, &e.Report.IssuerID, &e.Report.FiscalPeriodEnd, &e.Report.PeriodKind, &e.Report.ReportType, &e.Report.Scope, &e.Report.Assurance, &e.Revision.ID, &e.Revision.FinancialReportID, &e.Revision.RevisionKind, &e.Revision.PublishedAt, &e.Revision.SupersedesRevisionID, &documentID, &documentRevisionID, &documentObjectSHA, &language, &objectSHA, &mediaType, &byteLength, &objectKey, &scanStatus, &pID, &pSource, &pDoc, &landing, &artifact, &finalURL, &pPublished, &retrieved, &title, &category, &rawHeaders, &sourceKind, &sourceIssuer); err != nil {
 			return nil, err
 		}
 		key := e.Revision.ID
@@ -1111,7 +1135,7 @@ LEFT JOIN (publications p JOIN sources s ON s.id=p.source_id AND s.owner_kind IN
 			byKey[key] = stored
 		}
 		if documentID != nil {
-			document := coverage.DocumentEvidence{Document: domain.Document{ID: *documentID, ReportRevisionID: *documentRevisionID, ObjectSHA256: *objectSHA, Language: domain.Language(*language)}, Object: domain.StoredObject{SHA256: *objectSHA, MediaType: *mediaType, ByteLength: *byteLength, ObjectKey: *objectKey, ScanStatus: *scanStatus}}
+			document := coverage.DocumentEvidence{Document: domain.Document{ID: *documentID, ReportRevisionID: *documentRevisionID, ObjectSHA256: *documentObjectSHA, Language: domain.Language(*language)}, Object: domain.StoredObject{SHA256: *objectSHA, MediaType: *mediaType, ByteLength: *byteLength, ObjectKey: *objectKey, ScanStatus: *scanStatus}}
 			for _, existing := range stored.Documents {
 				if existing.Document.ID == document.Document.ID {
 					document = existing
@@ -1153,7 +1177,7 @@ type coverageExecutor interface {
 }
 
 func lockEvidence(ctx context.Context, exec coverageExecutor) error {
-	if _, err := exec.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, evidenceAdvisoryLockName); err != nil {
+	if _, err := exec.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))`, evidenceAdvisoryLockName); err != nil {
 		return fmt.Errorf("lock financial report evidence: %w", err)
 	}
 	return nil

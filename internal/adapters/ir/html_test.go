@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -88,6 +89,17 @@ func TestHTMLAdapterRejectsUnsafeSeedAndArtifactURLs(t *testing.T) {
 	}
 	if len(items) != 0 {
 		t.Fatalf("unsafe artifacts accepted: %+v", items)
+	}
+}
+
+func TestHTMLAdapterRejectsHTTP200ChallengePage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `<html><title>Attention required</title><body>Checking your browser... captcha challenge-platform</body></html>`)
+	}))
+	defer server.Close()
+	_, err := NewHTMLAdapter(testFetcher{client: server.Client()}).Discover(context.Background(), domain.Source{SeedURL: server.URL + "/ir"}, domain.Issuer{Ticker: "HPG"}, adapters.DateWindow{})
+	if !errors.Is(err, adapters.ErrAccessBlocked) {
+		t.Fatalf("error = %v, want access blocked", err)
 	}
 }
 

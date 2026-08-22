@@ -2,6 +2,7 @@ package adapters
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,6 +10,8 @@ import (
 
 	"trading-analyze/internal/domain"
 )
+
+var ErrAccessBlocked = errors.New("source access blocked")
 
 type ErrSourceDrift struct {
 	Fingerprint      string

@@ -21,10 +21,7 @@ BEGIN
     HAVING count(*) > 1
   ) duplicate_groups_query;
   IF duplicate_groups > 0 THEN
-    RAISE EXCEPTION USING
-      MESSAGE = format('migration 00007 blocked: found %s duplicate revision groups', duplicate_groups),
-      DETAIL = format('financial_report_id:revision_kind:supersedes_revision_id groups: %s', duplicate_reports),
-      HINT = 'Remediate duplicate revisions and preserve publication/document chains, then rerun migrations.';
+    RAISE EXCEPTION USING MESSAGE = format('migration 00007 blocked: found %s duplicate revision groups; financial_report_id:revision_kind:supersedes_revision_id groups: %s; remediation required: remediate duplicate revisions and preserve publication/document chains, then rerun migrations', duplicate_groups, duplicate_reports);
   END IF;
 END $$;
 -- +goose StatementEnd

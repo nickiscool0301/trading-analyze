@@ -2,6 +2,7 @@ package ir
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"regexp"
@@ -37,6 +38,14 @@ func TestBrowserAdapterRejectsUnsafeSeedBeforeRendering(t *testing.T) {
 	}
 	if renderer.gotURL != "" {
 		t.Fatalf("renderer was called for unsafe URL: %q", renderer.gotURL)
+	}
+}
+
+func TestBrowserAdapterRejectsHTTP200ChallengePage(t *testing.T) {
+	renderer := rendererStub{html: `<html><body>captcha challenge-platform</body></html>`}
+	_, err := NewBrowserAdapter(&renderer, testFetcher{}).Discover(context.Background(), domain.Source{SeedURL: "https://fpt.example/ir", AdapterKind: domain.AdapterBrowser}, domain.Issuer{Ticker: "FPT"}, adapters.DateWindow{})
+	if !errors.Is(err, adapters.ErrAccessBlocked) {
+		t.Fatalf("error = %v, want access blocked", err)
 	}
 }
 

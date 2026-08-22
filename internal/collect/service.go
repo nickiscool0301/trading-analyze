@@ -102,6 +102,12 @@ func (s *Service) runWithSnapshot(ctx context.Context, snapshot domain.UniverseS
 	ctx = logging.WithIDs(ctx, logging.IDs{RunID: run.ID, SourceID: source.ID, IssuerID: issuer.ID})
 	candidates, err := adapter.Discover(ctx, source, issuer, window)
 	if err != nil {
+		if errors.Is(err, adapters.ErrAccessBlocked) {
+			if !s.createReview(ctx, source, domain.Candidate{SourceID: source.ID, IssuerID: issuer.ID}, domain.ReviewAccessBlocked, err, &summary) {
+				return summary, err
+			}
+			return summary, nil
+		}
 		var drift *adapters.ErrSourceDrift
 		if errors.As(err, &drift) {
 			if !s.createReview(ctx, source, domain.Candidate{SourceID: source.ID}, domain.ReviewSourceDrift, err, &summary) {

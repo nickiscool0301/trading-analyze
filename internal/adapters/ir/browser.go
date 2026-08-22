@@ -3,6 +3,7 @@ package ir
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"sort"
@@ -58,6 +59,9 @@ func (a *BrowserAdapter) Discover(ctx context.Context, source domain.Source, iss
 	items, err = discoverPage(source, issuer, window, []byte(html))
 	if err != nil {
 		return nil, err
+	}
+	if len(items) == 0 && blockedPage([]byte(html)) {
+		return nil, fmt.Errorf("%w: challenge or CAPTCHA page", adapters.ErrAccessBlocked)
 	}
 	seenPages := map[string]bool{source.SeedURL: true}
 	pageURLs := paginationLinks(source.SeedURL, []byte(html))

@@ -149,6 +149,18 @@ func TestRunCreatesOneSourceReviewForDisclosureDriftAndFinalizes(t *testing.T) {
 	}
 }
 
+func TestRunMapsDiscoveryAccessBlockToSourceReview(t *testing.T) {
+	fixture := newServiceFixture([]byte("report"))
+	fixture.fetch.discoverErr = adapters.ErrAccessBlocked
+	summary, err := fixture.service.Run(context.Background(), fixture.hoseSource, fixture.issuer, fixture.window)
+	if err != nil || summary.ReviewCases != 1 || fixture.repo.reviewCases != 1 || fixture.repo.finishCalls != 1 {
+		t.Fatalf("summary=%+v err=%v reviews=%d finishes=%d", summary, err, fixture.repo.reviewCases, fixture.repo.finishCalls)
+	}
+	if fixture.repo.lastReview.Kind != domain.ReviewAccessBlocked || fixture.repo.lastReview.IssuerID != fixture.issuer.ID {
+		t.Fatalf("review=%+v", fixture.repo.lastReview)
+	}
+}
+
 func TestRunMapsReviewableErrorsAndContinues(t *testing.T) {
 	fixture := newServiceFixture([]byte("report"))
 	fixture.classifier.err = classify.ErrAmbiguous
