@@ -72,8 +72,105 @@ func (a *HTMLAdapter) Discover(ctx context.Context, source domain.Source, issuer
 	if err != nil {
 		return nil, err
 	}
+	items, err = discoverPage(source, issuer, window, body)
+	if err != nil {
+		return nil, err
+	}
+	seenPages := map[string]bool{source.SeedURL: true}
+	pageURLs := paginationLinks(source.SeedURL, body)
+	for page := 0; page < maxIRPaginationPages-1 && len(pageURLs) > 0; page++ {
+		pageURL := pageURLs[0]
+		pageURLs = pageURLs[1:]
+		if seenPages[pageURL] {
+			continue
+		}
+		seenPages[pageURL] = true
+		pageResponse, fetchErr := a.fetcher.Get(fetch.WithSourceHosts(ctx, source.SeedURL, source.AllowedArtifactHosts), pageURL)
+		if fetchErr != nil {
+			return nil, fetchErr
+		}
+		if pageResponse.Body == nil {
+			return nil, errors.New("pagination response has nil body")
+		}
+		pageBody, readErr := io.ReadAll(pageResponse.Body)
+		closeErr := pageResponse.Body.Close()
+		if readErr != nil || closeErr != nil {
+			return nil, errors.Join(readErr, closeErr)
+		}
+		pageItems, discoverErr := discoverPage(source, issuer, window, pageBody)
+		if discoverErr != nil {
+			return nil, discoverErr
+		}
+		items = appendUniqueCandidates(items, pageItems)
+		pageURLs = append(pageURLs, paginationLinks(pageURL, pageBody)...)
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].ArtifactURL < items[j].ArtifactURL })
+	return items, nil
+}
+
+const maxIRPaginationPages = 10
+
+func discoverPage(source domain.Source, issuer domain.Issuer, window adapters.DateWindow, body []byte) ([]domain.Candidate, error) {
 	sum := sha256.Sum256(body)
 	return discoverLinks(source, issuer, window, string(body), hex.EncodeToString(sum[:]))
+}
+
+func appendUniqueCandidates(existing, additions []domain.Candidate) []domain.Candidate {
+	seen := make(map[string]bool, len(existing)+len(additions))
+	for _, item := range existing {
+		seen[item.ArtifactURL] = true
+	}
+	for _, item := range additions {
+		if !seen[item.ArtifactURL] {
+			existing = append(existing, item)
+			seen[item.ArtifactURL] = true
+		}
+	}
+	return existing
+}
+
+func paginationLinks(baseURL string, body []byte) []string {
+	base, err := url.Parse(baseURL)
+	if err != nil || !isHTTPURL(base) {
+		return nil
+	}
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(string(body)))
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	links := make([]string, 0, 1)
+	doc.Find("a[href], link[rel]").Each(func(_ int, selection *goquery.Selection) {
+		href, ok := selection.Attr("href")
+		if !ok {
+			return
+		}
+		candidate, parseErr := base.Parse(strings.TrimSpace(href))
+		if parseErr != nil || !isHTTPURL(candidate) || !strings.EqualFold(candidate.Hostname(), base.Hostname()) || isArtifact(candidate) {
+			return
+		}
+		text := strings.ToLower(strings.Join([]string{selection.Text(), attr(selection, "rel"), attr(selection, "aria-label"), attr(selection, "title")}, " "))
+		if !containsPaginationMarker(text) || seen[candidate.String()] {
+			return
+		}
+		seen[candidate.String()] = true
+		links = append(links, candidate.String())
+	})
+	return links
+}
+
+func attr(selection *goquery.Selection, name string) string {
+	value, _ := selection.Attr(name)
+	return value
+}
+
+func containsPaginationMarker(value string) bool {
+	for _, marker := range []string{"next", "older", "trang sau", "trang tiep", "tiep theo", "›", "»"} {
+		if strings.Contains(value, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *HTMLAdapter) Fetch(ctx context.Context, source domain.Source, candidate domain.Candidate) (adapters.FetchedDocument, error) {

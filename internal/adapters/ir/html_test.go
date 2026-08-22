@@ -136,6 +136,24 @@ func TestHTMLAdapterFiltersDatesDeduplicatesAndOrdersDeterministically(t *testin
 	}
 }
 
+func TestHTMLAdapterFollowsBoundedSameHostNextPagination(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "2" {
+			_, _ = io.WriteString(w, `<a href="/reports/q2.pdf">BCTC Q2 2025</a>`)
+			return
+		}
+		_, _ = io.WriteString(w, `<a rel="next" href="/ir?page=2">Next</a><a href="/reports/q1.pdf">BCTC Q1 2025</a>`)
+	}))
+	defer server.Close()
+	items, err := NewHTMLAdapter(testFetcher{client: server.Client()}).Discover(context.Background(), domain.Source{ID: "s", SeedURL: server.URL + "/ir?page=1"}, domain.Issuer{ID: "i"}, adapters.DateWindow{From: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), To: time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 || !strings.Contains(items[0].ArtifactURL, "q1.pdf") || !strings.Contains(items[1].ArtifactURL, "q2.pdf") {
+		t.Fatalf("paginated candidates = %+v", items)
+	}
+}
+
 type testFetcher struct{ client *http.Client }
 
 func (f testFetcher) Get(ctx context.Context, rawURL string) (fetch.Response, error) {
