@@ -117,6 +117,9 @@ func (s *Service) runWithSnapshot(ctx context.Context, snapshot domain.UniverseS
 		}
 		return summary, err
 	}
+	// An empty discovery result is valid for an incremental window, but it must
+	// remain explicit in durable run metadata rather than looking like a scan.
+	summary.NoCandidates = len(candidates) == 0
 	for _, candidate := range candidates {
 		summary.Discovered++
 		candidate.SourceID = source.ID

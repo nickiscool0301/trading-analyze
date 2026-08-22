@@ -49,6 +49,7 @@ const (
 
 type RunSummary struct {
 	Discovered        int
+	NoCandidates      bool `json:"no_candidates"`
 	Fetched           int
 	Verified          int
 	Deduplicated      int

@@ -63,6 +63,20 @@ func TestBrowserAdapterFollowsRenderedPagination(t *testing.T) {
 	}
 }
 
+func TestBrowserAdapterUsesPaginationPageAsArtifactBase(t *testing.T) {
+	renderer := &paginationRenderer{pages: map[string]string{
+		"https://fpt.example/ir?page=1":      `<a rel="next" href="/archive/page-2">Next</a>`,
+		"https://fpt.example/archive/page-2": `<a href="reports/BCTC-Q2-2025.pdf">BCTC Q2 2025</a>`,
+	}}
+	items, err := NewBrowserAdapter(renderer, testFetcher{}).Discover(context.Background(), domain.Source{SeedURL: "https://fpt.example/ir?page=1"}, domain.Issuer{Ticker: "FPT"}, adapters.DateWindow{From: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), To: time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].ArtifactURL != "https://fpt.example/archive/reports/BCTC-Q2-2025.pdf" || items[0].LandingURL != "https://fpt.example/archive/page-2" {
+		t.Fatalf("pagination provenance = %+v", items)
+	}
+}
+
 type rendererStub struct{ html, gotURL string }
 
 func (r *rendererStub) HTML(_ context.Context, rawURL string) (string, error) {

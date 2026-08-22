@@ -37,6 +37,21 @@ func TestRunCreatesOneDocumentAndTwoPublicationsForSameBytes(t *testing.T) {
 	}
 }
 
+func TestRunRecordsEmptyDiscoveryOutcome(t *testing.T) {
+	fixture := newServiceFixture([]byte("report"))
+	fixture.fetch.returnNoCandidates = true
+	summary, err := fixture.service.Run(context.Background(), fixture.hoseSource, fixture.issuer, fixture.window)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !summary.NoCandidates || summary.Discovered != 0 {
+		t.Fatalf("empty discovery summary = %+v", summary)
+	}
+	if fixture.repo.finishedSummary == nil || !fixture.repo.finishedSummary.NoCandidates {
+		t.Fatalf("empty discovery was not persisted: %+v", fixture.repo.finishedSummary)
+	}
+}
+
 func TestRunDoesNotDuplicateRepeatedPublication(t *testing.T) {
 	fixture := newServiceFixture([]byte("same report"))
 	if _, err := fixture.service.Run(context.Background(), fixture.hoseSource, fixture.issuer, fixture.window); err != nil {
@@ -292,12 +307,13 @@ func (r fakeRegistry) For(kind domain.AdapterKind) (adapters.SourceAdapter, erro
 }
 
 type fakeAdapter struct {
-	payload     []byte
-	err         error
-	discoverErr error
-	candidate   domain.Candidate
-	panicValue  any
-	candidates  []domain.Candidate
+	payload            []byte
+	err                error
+	discoverErr        error
+	candidate          domain.Candidate
+	panicValue         any
+	candidates         []domain.Candidate
+	returnNoCandidates bool
 }
 
 func (a *fakeAdapter) Discover(context.Context, domain.Source, domain.Issuer, adapters.DateWindow) ([]domain.Candidate, error) {
@@ -306,6 +322,9 @@ func (a *fakeAdapter) Discover(context.Context, domain.Source, domain.Issuer, ad
 	}
 	if a.candidate.ArtifactURL != "" {
 		return []domain.Candidate{a.candidate}, nil
+	}
+	if a.returnNoCandidates {
+		return nil, nil
 	}
 	if len(a.candidates) > 0 {
 		return a.candidates, nil
@@ -385,6 +404,7 @@ type fakeRepository struct {
 	document                                                   domain.Document
 	finishErr                                                  error
 	finishedErr                                                error
+	finishedSummary                                            *domain.RunSummary
 	revisionErr                                                error
 	persistErr                                                 error
 	persistErrOnce                                             bool
@@ -507,8 +527,9 @@ func (r *fakeRepository) PersistCandidate(_ context.Context, record domain.Candi
 	}
 	return domain.CandidatePersistResult{Report: record.Report, Revision: record.Revision, Object: record.Object, Document: record.Document, Publication: record.Publication, ObjectCreated: objectCreated, PublicationCreated: publicationCreated}, nil
 }
-func (r *fakeRepository) FinishRun(_ context.Context, _ domain.CollectionRun, _ domain.RunSummary, runErr error) error {
+func (r *fakeRepository) FinishRun(_ context.Context, _ domain.CollectionRun, summary domain.RunSummary, runErr error) error {
 	r.finishCalls++
+	r.finishedSummary = &summary
 	r.finishedErr = runErr
 	return r.finishErr
 }

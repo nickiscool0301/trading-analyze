@@ -68,6 +68,7 @@ func (a *BrowserAdapter) Discover(ctx context.Context, source domain.Source, iss
 	}
 	seenPages := map[string]bool{source.SeedURL: true}
 	pageURLs := paginationLinks(source.SeedURL, []byte(html))
+	landingURLs := reportPageLinks(source.SeedURL, []byte(html))
 	for page := 0; page < maxIRPaginationPages-1 && len(pageURLs) > 0; page++ {
 		pageURL := pageURLs[0]
 		pageURLs = pageURLs[1:]
@@ -79,14 +80,14 @@ func (a *BrowserAdapter) Discover(ctx context.Context, source domain.Source, iss
 		if renderErr != nil {
 			return nil, renderErr
 		}
-		pageItems, discoverErr := discoverPage(source, issuer, window, []byte(pageHTML))
+		pageItems, discoverErr := discoverPageAt(source, issuer, window, pageURL, []byte(pageHTML))
 		if discoverErr != nil {
 			return nil, discoverErr
 		}
 		items = appendUniqueCandidates(items, pageItems)
 		pageURLs = append(pageURLs, paginationLinks(pageURL, []byte(pageHTML))...)
+		landingURLs = append(landingURLs, reportPageLinks(pageURL, []byte(pageHTML))...)
 	}
-	landingURLs := reportPageLinks(source.SeedURL, []byte(html))
 	for page := 0; page < maxIRLandingPages && len(landingURLs) > 0; page++ {
 		pageURL := landingURLs[0]
 		landingURLs = landingURLs[1:]

@@ -84,6 +84,7 @@ func (a *HTMLAdapter) Discover(ctx context.Context, source domain.Source, issuer
 	}
 	seenPages := map[string]bool{source.SeedURL: true}
 	pageURLs := paginationLinks(source.SeedURL, body)
+	landingURLs := reportPageLinks(source.SeedURL, body)
 	for page := 0; page < maxIRPaginationPages-1 && len(pageURLs) > 0; page++ {
 		pageURL := pageURLs[0]
 		pageURLs = pageURLs[1:]
@@ -109,8 +110,8 @@ func (a *HTMLAdapter) Discover(ctx context.Context, source domain.Source, issuer
 		}
 		items = appendUniqueCandidates(items, pageItems)
 		pageURLs = append(pageURLs, paginationLinks(pageURL, pageBody)...)
+		landingURLs = append(landingURLs, reportPageLinks(pageURL, pageBody)...)
 	}
-	landingURLs := reportPageLinks(source.SeedURL, body)
 	for page := 0; page < maxIRLandingPages && len(landingURLs) > 0; page++ {
 		pageURL := landingURLs[0]
 		landingURLs = landingURLs[1:]

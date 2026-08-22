@@ -24,7 +24,10 @@ go run ./cmd/collector status --json
 
 ## Collection
 
-Use the explicit issuer command for a development backfill:
+Use the explicit issuer command for a targeted archive backfill. The ticker is
+resolved in the current active universe; `--from` is only the historical
+collection-window start, so it can precede the effective date of the current
+universe snapshot:
 
 ```bash
 go run ./cmd/collector collect issuer --ticker HPG --from 2021-01-01 --allow-noncanonical
@@ -35,8 +38,10 @@ go run ./cmd/collector collect incremental --allow-noncanonical
 Backfill processes every configured source and issuer even when one collection
 window fails. It returns a non-zero error summarizing failed scopes after the
 remaining scopes finish; rerun the command to resume failed windows from their
-per-source cursor. Access-blocked sources are recorded as Review Cases and do
-not stop other VN30 issuers.
+per-source cursor. An empty discovery result is recorded as `no_candidates`;
+coverage reconciliation determines whether that empty window represents a
+missing expected report. Access-blocked sources are recorded as Review Cases
+and do not stop other VN30 issuers.
 
 Incremental daily/weekly sweeps use the same isolation rule: failures are
 reported after all due issuer scopes have been attempted.

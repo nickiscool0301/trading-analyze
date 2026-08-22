@@ -223,14 +223,16 @@ func (s *OperationsService) Backfill(ctx context.Context, years int, allow bool)
 
 func (s *OperationsService) CollectIssuer(ctx context.Context, ticker string, from time.Time, allow bool) error {
 	now := s.clock.Now()
-	snapshot, err := s.repo.ActiveSnapshot(ctx, from)
+	// Explicit collection targets the current universe while the requested date
+	// controls the archive window. Historical snapshots may not exist yet.
+	snapshot, err := s.repo.ActiveSnapshot(ctx, now)
 	if err != nil {
 		return err
 	}
 	if err := collect.RequireCanonical(snapshot, allow); err != nil {
 		return err
 	}
-	issuer, err := s.repo.IssuerAt(ctx, strings.ToUpper(strings.TrimSpace(ticker)), from)
+	issuer, err := s.repo.IssuerAt(ctx, strings.ToUpper(strings.TrimSpace(ticker)), now)
 	if err != nil {
 		return err
 	}
@@ -244,7 +246,7 @@ func (s *OperationsService) CollectIssuer(ctx context.Context, ticker string, fr
 	collected := false
 	for _, source := range sources {
 		if strings.EqualFold(source.Ticker, issuer.Ticker) || source.IssuerID == issuer.ID {
-			resolved, resolveErr := s.repo.SourceIssuer(ctx, source, from)
+			resolved, resolveErr := s.repo.SourceIssuer(ctx, source, now)
 			if resolveErr != nil {
 				return fmt.Errorf("resolve source %s for issuer %s: %w", source.ID, issuer.Ticker, resolveErr)
 			}
