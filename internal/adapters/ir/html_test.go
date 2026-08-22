@@ -207,6 +207,14 @@ func TestHTMLAdapterFollowsReportLandingPage(t *testing.T) {
 	}
 }
 
+func TestAppendUniqueURLsCanonicalizesFragments(t *testing.T) {
+	queued := map[string]bool{}
+	urls := appendUniqueURLs(nil, []string{"https://example.test/report#top", "https://example.test/report#files"}, queued)
+	if len(urls) != 1 || urls[0] != "https://example.test/report" {
+		t.Fatalf("canonical URLs = %v", urls)
+	}
+}
+
 type testFetcher struct{ client *http.Client }
 
 func (f testFetcher) Get(ctx context.Context, rawURL string) (fetch.Response, error) {

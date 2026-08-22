@@ -67,8 +67,9 @@ func (a *BrowserAdapter) Discover(ctx context.Context, source domain.Source, iss
 		return nil, fmt.Errorf("%w: challenge or CAPTCHA page", adapters.ErrAccessBlocked)
 	}
 	seenPages := map[string]bool{source.SeedURL: true}
-	pageURLs := paginationLinks(source.SeedURL, []byte(html))
-	landingURLs := reportPageLinks(source.SeedURL, []byte(html))
+	queuedPages := map[string]bool{source.SeedURL: true}
+	pageURLs := appendUniqueURLs(nil, paginationLinks(source.SeedURL, []byte(html)), queuedPages)
+	landingURLs := appendUniqueURLs(nil, reportPageLinks(source.SeedURL, []byte(html)), queuedPages)
 	for page := 0; page < maxIRPaginationPages-1 && len(pageURLs) > 0; page++ {
 		pageURL := pageURLs[0]
 		pageURLs = pageURLs[1:]
@@ -85,8 +86,8 @@ func (a *BrowserAdapter) Discover(ctx context.Context, source domain.Source, iss
 			return nil, discoverErr
 		}
 		items = appendUniqueCandidates(items, pageItems)
-		pageURLs = append(pageURLs, paginationLinks(pageURL, []byte(pageHTML))...)
-		landingURLs = append(landingURLs, reportPageLinks(pageURL, []byte(pageHTML))...)
+		pageURLs = appendUniqueURLs(pageURLs, paginationLinks(pageURL, []byte(pageHTML)), queuedPages)
+		landingURLs = appendUniqueURLs(landingURLs, reportPageLinks(pageURL, []byte(pageHTML)), queuedPages)
 	}
 	for page := 0; page < maxIRLandingPages && len(landingURLs) > 0; page++ {
 		pageURL := landingURLs[0]
@@ -104,7 +105,6 @@ func (a *BrowserAdapter) Discover(ctx context.Context, source domain.Source, iss
 			return nil, discoverErr
 		}
 		items = appendUniqueCandidates(items, pageItems)
-		landingURLs = append(landingURLs, reportPageLinks(pageURL, []byte(pageHTML))...)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ArtifactURL < items[j].ArtifactURL })
 	return items, nil

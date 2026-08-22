@@ -83,8 +83,9 @@ func (a *HTMLAdapter) Discover(ctx context.Context, source domain.Source, issuer
 		return nil, fmt.Errorf("%w: challenge or CAPTCHA page", adapters.ErrAccessBlocked)
 	}
 	seenPages := map[string]bool{source.SeedURL: true}
-	pageURLs := paginationLinks(source.SeedURL, body)
-	landingURLs := reportPageLinks(source.SeedURL, body)
+	queuedPages := map[string]bool{source.SeedURL: true}
+	pageURLs := appendUniqueURLs(nil, paginationLinks(source.SeedURL, body), queuedPages)
+	landingURLs := appendUniqueURLs(nil, reportPageLinks(source.SeedURL, body), queuedPages)
 	for page := 0; page < maxIRPaginationPages-1 && len(pageURLs) > 0; page++ {
 		pageURL := pageURLs[0]
 		pageURLs = pageURLs[1:]
@@ -109,8 +110,8 @@ func (a *HTMLAdapter) Discover(ctx context.Context, source domain.Source, issuer
 			return nil, discoverErr
 		}
 		items = appendUniqueCandidates(items, pageItems)
-		pageURLs = append(pageURLs, paginationLinks(pageURL, pageBody)...)
-		landingURLs = append(landingURLs, reportPageLinks(pageURL, pageBody)...)
+		pageURLs = appendUniqueURLs(pageURLs, paginationLinks(pageURL, pageBody), queuedPages)
+		landingURLs = appendUniqueURLs(landingURLs, reportPageLinks(pageURL, pageBody), queuedPages)
 	}
 	for page := 0; page < maxIRLandingPages && len(landingURLs) > 0; page++ {
 		pageURL := landingURLs[0]
@@ -136,7 +137,6 @@ func (a *HTMLAdapter) Discover(ctx context.Context, source domain.Source, issuer
 			return nil, discoverErr
 		}
 		items = appendUniqueCandidates(items, pageItems)
-		landingURLs = append(landingURLs, reportPageLinks(pageURL, pageBody)...)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ArtifactURL < items[j].ArtifactURL })
 	return items, nil
@@ -170,6 +170,27 @@ func appendUniqueCandidates(existing, additions []domain.Candidate) []domain.Can
 		}
 	}
 	return existing
+}
+
+func appendUniqueURLs(existing, additions []string, queued map[string]bool) []string {
+	for _, item := range additions {
+		item = canonicalPageURL(item)
+		if item == "" || queued[item] {
+			continue
+		}
+		queued[item] = true
+		existing = append(existing, item)
+	}
+	return existing
+}
+
+func canonicalPageURL(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	parsed.Fragment = ""
+	return parsed.String()
 }
 
 func paginationLinks(baseURL string, body []byte) []string {
