@@ -18,6 +18,7 @@ const (
 	AdapterHTML            AdapterKind = "html"
 	AdapterBrowser         AdapterKind = "browser_links"
 	AdapterACBAPI          AdapterKind = "acb_api"
+	AdapterHDBAPI          AdapterKind = "hdb_api"
 )
 
 type Source struct {

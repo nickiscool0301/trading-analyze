@@ -30,6 +30,7 @@ type Request struct {
 	URL           string
 	ETag          string
 	ModifiedSince string
+	Headers       http.Header
 }
 
 type Option func(*Client)
@@ -173,6 +174,10 @@ func (c *Client) Get(ctx context.Context, rawURL string) (Response, error) {
 	return c.GetConditional(ctx, Request{URL: rawURL})
 }
 
+func (c *Client) GetWithHeaders(ctx context.Context, rawURL string, headers http.Header) (Response, error) {
+	return c.GetConditional(ctx, Request{URL: rawURL, Headers: headers})
+}
+
 func (c *Client) GetConditional(ctx context.Context, request Request) (Response, error) {
 	logger := logging.Logger(ctx, c.logger)
 	logger.Info("fetch started", "url", logging.SafeURL(request.URL))
@@ -181,6 +186,11 @@ func (c *Client) GetConditional(ctx context.Context, request Request) (Response,
 		return Response{}, err
 	}
 	headers := make(http.Header)
+	for key, values := range request.Headers {
+		for _, value := range values {
+			headers.Add(key, value)
+		}
+	}
 	if request.ETag != "" {
 		headers.Set("If-None-Match", request.ETag)
 	}

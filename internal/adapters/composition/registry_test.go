@@ -10,6 +10,7 @@ import (
 
 	"trading-analyze/internal/adapters"
 	"trading-analyze/internal/adapters/acb"
+	"trading-analyze/internal/adapters/hdb"
 	"trading-analyze/internal/adapters/hose"
 	"trading-analyze/internal/adapters/ir"
 	"trading-analyze/internal/domain"
@@ -29,6 +30,7 @@ func TestNewRegistryResolvesHOSEDisclosureAdapter(t *testing.T) {
 		{domain.AdapterHTML, (*ir.HTMLAdapter)(nil)},
 		{domain.AdapterBrowser, (*ir.BrowserAdapter)(nil)},
 		{domain.AdapterACBAPI, (*acb.Adapter)(nil)},
+		{domain.AdapterHDBAPI, (*hdb.Adapter)(nil)},
 	}
 	for _, tt := range tests {
 		adapter, err := registry.For(tt.kind)
