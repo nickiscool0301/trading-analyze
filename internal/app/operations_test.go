@@ -43,6 +43,31 @@ func TestOperationsIncrementalScopesDailyCollectionToExchangeSources(t *testing.
 	}
 }
 
+func TestIncrementalExchangeAttemptsRemainingIssuersAfterFailure(t *testing.T) {
+	repo := &fakeOperationsRepository{
+		snapshot: domain.UniverseSnapshot{ID: "snapshot-1", Canonical: true, Members: []domain.Issuer{
+			{ID: "issuer-hpg", Ticker: "HPG"},
+			{ID: "issuer-fpt", Ticker: "FPT"},
+			{ID: "issuer-vic", Ticker: "VIC"},
+		}},
+		sources: []domain.Source{{ID: "hose", OwnerKind: domain.SourceExchange, Cadence: "daily", Enabled: true}},
+	}
+	collector := &issuerFailureCollector{failTicker: "HPG"}
+	service := NewOperations(OperationsDependencies{Repository: repo, Collector: collector, Clock: fixedClock{time.Date(2026, 8, 2, 0, 0, 0, 0, time.UTC)}})
+	if err := service.IncrementalExchange(context.Background(), false); err == nil {
+		t.Fatal("incremental succeeded despite an issuer failure")
+	}
+	seen := map[string]bool{}
+	for _, ticker := range collector.calls {
+		seen[ticker] = true
+	}
+	for _, ticker := range []string{"HPG", "FPT", "VIC"} {
+		if !seen[ticker] {
+			t.Fatalf("incremental did not attempt %s; calls=%v", ticker, collector.calls)
+		}
+	}
+}
+
 func TestOperationsIncrementalRefusesNoncanonicalUnlessExplicitlyAllowed(t *testing.T) {
 	repo := &fakeOperationsRepository{snapshot: domain.UniverseSnapshot{ID: "snapshot-1", Canonical: false, Members: []domain.Issuer{{ID: "issuer-1", Ticker: "HPG"}}}, sources: []domain.Source{{ID: "hose", OwnerKind: domain.SourceExchange, Cadence: "daily", Enabled: true}}}
 	collector := &fakeCollector{}

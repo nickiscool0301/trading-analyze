@@ -34,6 +34,9 @@ remaining scopes finish; rerun the command to resume failed windows from their
 per-source cursor. Access-blocked sources are recorded as Review Cases and do
 not stop other VN30 issuers.
 
+Incremental daily/weekly sweeps use the same isolation rule: failures are
+reported after all due issuer scopes have been attempted.
+
 The scheduled jobs are daily HOSE, weekly issuer IR, and weekly reconciliation. Start the scheduler with `go run ./cmd/collector schedule`; stop it with `Ctrl-C` or the process supervisor's stop operation. Do not run overlapping schedulers against the same environment.
 
 ## Recovery

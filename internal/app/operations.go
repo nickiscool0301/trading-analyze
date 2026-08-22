@@ -123,6 +123,7 @@ func (s *OperationsService) incremental(ctx context.Context, allow bool, onlyOwn
 	if err != nil {
 		return err
 	}
+	var collectionErrors []error
 	for _, source := range sources {
 		if !source.Enabled {
 			continue
@@ -134,33 +135,36 @@ func (s *OperationsService) incremental(ctx context.Context, allow bool, onlyOwn
 			for _, issuer := range snapshot.Members {
 				last, lastErr := s.repo.LastSuccessfulRun(ctx, source.ID, issuer.ID)
 				if lastErr != nil {
-					return lastErr
+					collectionErrors = append(collectionErrors, fmt.Errorf("load last run for source %s issuer %s: %w", source.ID, issuer.Ticker, lastErr))
+					continue
 				}
 				if !last.IsZero() && now.Before(last.Add(24*time.Hour)) {
 					continue
 				}
 				if err := s.run(ctx, snapshot, source, issuer, adapters.DateWindow{From: now.AddDate(0, 0, -1), To: now}, allow); err != nil {
-					return err
+					collectionErrors = append(collectionErrors, fmt.Errorf("incremental source %s issuer %s: %w", source.ID, issuer.Ticker, err))
 				}
 			}
 			continue
 		}
 		issuer, err := s.repo.SourceIssuer(ctx, source, now)
 		if err != nil {
-			return err
+			collectionErrors = append(collectionErrors, fmt.Errorf("resolve source %s: %w", source.ID, err))
+			continue
 		}
 		last, lastErr := s.repo.LastSuccessfulRun(ctx, source.ID, issuer.ID)
 		if lastErr != nil {
-			return lastErr
+			collectionErrors = append(collectionErrors, fmt.Errorf("load last run for source %s issuer %s: %w", source.ID, issuer.Ticker, lastErr))
+			continue
 		}
 		if !last.IsZero() && now.Before(last.Add(7*24*time.Hour)) {
 			continue
 		}
 		if err := s.run(ctx, snapshot, source, issuer, adapters.DateWindow{From: now.AddDate(0, 0, -7), To: now}, allow); err != nil {
-			return err
+			collectionErrors = append(collectionErrors, fmt.Errorf("incremental source %s issuer %s: %w", source.ID, issuer.Ticker, err))
 		}
 	}
-	return nil
+	return errors.Join(collectionErrors...)
 }
 
 func (s *OperationsService) Backfill(ctx context.Context, years int, allow bool) error {
