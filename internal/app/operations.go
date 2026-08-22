@@ -178,38 +178,43 @@ func (s *OperationsService) Backfill(ctx context.Context, years int, allow bool)
 		return err
 	}
 	windows := collect.BackfillWindows(now, years)
+	var collectionErrors []error
 	for _, source := range sources {
 		issuers := snapshot.Members
 		if source.OwnerKind != domain.SourceExchange {
 			issuer, sourceErr := s.repo.SourceIssuer(ctx, source, now)
 			if sourceErr != nil {
-				return sourceErr
+				collectionErrors = append(collectionErrors, fmt.Errorf("resolve source %s: %w", source.ID, sourceErr))
+				continue
 			}
 			issuers = []domain.Issuer{issuer}
 		}
 		for _, issuer := range issuers {
 			cursor, cursorErr := s.repo.BackfillCursor(ctx, source.ID, issuer.ID)
 			if cursorErr != nil {
-				return cursorErr
+				collectionErrors = append(collectionErrors, fmt.Errorf("load backfill cursor for source %s issuer %s: %w", source.ID, issuer.Ticker, cursorErr))
+				continue
 			}
 			for index, window := range windows {
 				if !cursor.IsZero() && window.From.After(cursor) {
 					continue
 				}
 				if err := s.run(ctx, snapshot, source, issuer, adapters.DateWindow(window), allow); err != nil {
-					return err
+					collectionErrors = append(collectionErrors, fmt.Errorf("collect source %s issuer %s window %s..%s: %w", source.ID, issuer.Ticker, window.From.Format("2006-01-02"), window.To.Format("2006-01-02"), err))
+					break
 				}
 				next := time.Time{}
 				if index+1 < len(windows) {
 					next = windows[index+1].From
 				}
 				if err := s.repo.SaveBackfillCursor(ctx, source.ID, issuer.ID, next); err != nil {
-					return err
+					collectionErrors = append(collectionErrors, fmt.Errorf("save backfill cursor for source %s issuer %s: %w", source.ID, issuer.Ticker, err))
+					break
 				}
 			}
 		}
 	}
-	return nil
+	return errors.Join(collectionErrors...)
 }
 
 func (s *OperationsService) CollectIssuer(ctx context.Context, ticker string, from time.Time, allow bool) error {

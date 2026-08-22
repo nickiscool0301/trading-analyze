@@ -88,6 +88,31 @@ func TestCollectIssuerRunsAllMatchingSources(t *testing.T) {
 	}
 }
 
+func TestBackfillAttemptsRemainingIssuersAfterFailure(t *testing.T) {
+	repo := &fakeOperationsRepository{
+		snapshot: domain.UniverseSnapshot{ID: "snapshot-1", Canonical: true, Members: []domain.Issuer{
+			{ID: "issuer-hpg", Ticker: "HPG"},
+			{ID: "issuer-fpt", Ticker: "FPT"},
+			{ID: "issuer-vic", Ticker: "VIC"},
+		}},
+		sources: []domain.Source{{ID: "hose", OwnerKind: domain.SourceExchange, Enabled: true}},
+	}
+	collector := &issuerFailureCollector{failTicker: "HPG"}
+	service := NewOperations(OperationsDependencies{Repository: repo, Collector: collector, Clock: fixedClock{time.Date(2026, 8, 2, 0, 0, 0, 0, time.UTC)}})
+	if err := service.Backfill(context.Background(), 1, false); err == nil {
+		t.Fatal("backfill succeeded despite an issuer failure")
+	}
+	seen := map[string]bool{}
+	for _, call := range collector.calls {
+		seen[call] = true
+	}
+	for _, ticker := range []string{"HPG", "FPT", "VIC"} {
+		if !seen[ticker] {
+			t.Fatalf("backfill did not attempt %s; calls=%v", ticker, collector.calls)
+		}
+	}
+}
+
 func TestStatusIncludesStablePerSourceFreshness(t *testing.T) {
 	repo := &freshnessOperationsRepository{fakeOperationsRepository: &fakeOperationsRepository{}}
 	service := NewOperations(OperationsDependencies{Repository: repo, Collector: &fakeCollector{}, Clock: fixedClock{time.Now()}})
@@ -115,6 +140,19 @@ func (f *fakeCollector) RunForSnapshot(_ context.Context, snapshot domain.Univer
 		return domain.RunSummary{}, err
 	}
 	f.runs = append(f.runs, collectorCall{RunID: "new-" + source.ID, SourceID: source.ID, IssuerID: issuer.ID, AllowNoncanonical: options.AllowNoncanonical})
+	return domain.RunSummary{}, nil
+}
+
+type issuerFailureCollector struct {
+	failTicker string
+	calls      []string
+}
+
+func (c *issuerFailureCollector) RunForSnapshot(_ context.Context, _ domain.UniverseSnapshot, _ domain.Source, issuer domain.Issuer, _ adapters.DateWindow, _ RunOptions) (domain.RunSummary, error) {
+	c.calls = append(c.calls, issuer.Ticker)
+	if issuer.Ticker == c.failTicker {
+		return domain.RunSummary{}, errors.New("injected issuer failure")
+	}
 	return domain.RunSummary{}, nil
 }
 

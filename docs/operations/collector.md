@@ -28,6 +28,12 @@ go run ./cmd/collector collect backfill --years 5 --allow-noncanonical
 go run ./cmd/collector collect incremental --allow-noncanonical
 ```
 
+Backfill processes every configured source and issuer even when one collection
+window fails. It returns a non-zero error summarizing failed scopes after the
+remaining scopes finish; rerun the command to resume failed windows from their
+per-source cursor. Access-blocked sources are recorded as Review Cases and do
+not stop other VN30 issuers.
+
 The scheduled jobs are daily HOSE, weekly issuer IR, and weekly reconciliation. Start the scheduler with `go run ./cmd/collector schedule`; stop it with `Ctrl-C` or the process supervisor's stop operation. Do not run overlapping schedulers against the same environment.
 
 ## Recovery
