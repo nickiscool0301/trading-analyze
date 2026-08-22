@@ -284,7 +284,8 @@ func (a *DisclosureAdapter) lookupSecurityID(ctx context.Context, ticker string)
 func (a *DisclosureAdapter) listNews(ctx context.Context, securityID int64, window adapters.DateWindow) ([]hoseNews, error) {
 	news := make([]hoseNews, 0)
 	for page := 1; ; page++ {
-		query := url.Values{"pageIndex": []string{fmt.Sprint(page)}, "pageSize": []string{"100"}, "startDate": []string{calendarDateUTC(window.From).Format("2006-01-02")}, "endDate": []string{calendarDateUTC(window.To).Format("2006-01-02")}}
+		// HOSE currently rejects page sizes above 20 for issuer disclosures.
+		query := url.Values{"pageIndex": []string{fmt.Sprint(page)}, "pageSize": []string{"20"}, "startDate": []string{calendarDateUTC(window.From).Format("2006-01-02")}, "endDate": []string{calendarDateUTC(window.To).Format("2006-01-02")}}
 		var data newsListData
 		endpoint := fmt.Sprintf("%s/news/securities/%d/1?%s", newsAPIBase, securityID, query.Encode())
 		if err := a.getAPIJSON(ctx, endpoint, &data); err != nil {
