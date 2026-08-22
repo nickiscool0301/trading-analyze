@@ -27,6 +27,7 @@ func TestLoadVN30SourceMatrixExactlyMatchesBrief(t *testing.T) {
 		"ir-vjc-audited":   "https://ir.vietjetair.com/Home/Menu/bao-cao-tai-chinh-kiem-toan",
 		"ir-vjc-quarterly": "https://ir.vietjetair.com/Home/Menu/bao-cao-tai-chinh-quy",
 	}
+	wantURLs["ACB"] = "https://acb.com.vn/nha-dau-tu/bao-cao-tai-chinh"
 	want := expectedVN30Sources()
 	if len(want) != len(sources) {
 		t.Fatalf("expected matrix has %d records, loaded %d", len(want), len(sources))
@@ -74,7 +75,7 @@ func expectedVN30Sources() map[string]domain.Source {
 	const weekly = "weekly"
 	return map[string]domain.Source{
 		"hose-disclosures": {ID: "hose-disclosures", OwnerKind: domain.SourceExchange, Name: "HOSE issuer disclosures", SeedURL: "https://www.hsx.vn/vi/thong-tin-cong-bo", AdapterKind: domain.AdapterHOSEDisclosures, Cadence: "daily", AllowedArtifactHosts: []string{"staticfile.hsx.vn"}, Enabled: true},
-		"ir-acb":           {ID: "ir-acb", Ticker: "ACB", OwnerKind: domain.SourceIssuerIR, Name: "ACB Investor Relations", SeedURL: "https://acb.com.vn/nha-dau-tu", AdapterKind: domain.AdapterBrowser, Cadence: weekly, AllowedArtifactHosts: []string{"acb.com.vn"}, Enabled: true},
+		"ir-acb":           {ID: "ir-acb", Ticker: "ACB", OwnerKind: domain.SourceIssuerIR, Name: "ACB Investor Relations", SeedURL: "https://acb.com.vn/nha-dau-tu/bao-cao-tai-chinh", AdapterKind: domain.AdapterACBAPI, Cadence: weekly, AllowedArtifactHosts: []string{"acb.com.vn"}, Enabled: true},
 		"ir-bid":           {ID: "ir-bid", Ticker: "BID", OwnerKind: domain.SourceIssuerIR, Name: "BIDV Financial Statements", SeedURL: "https://bidv.com.vn/bidv/quan-he-nha-dau-tu/bao-cao-va-tai-lieu/baocaotaichinh/khac/name24", AdapterKind: domain.AdapterHTML, Cadence: weekly, AllowedArtifactHosts: []string{"bidv.com.vn"}, Enabled: true},
 		"ir-bsr":           {ID: "ir-bsr", Ticker: "BSR", OwnerKind: domain.SourceIssuerIR, Name: "BSR Financial Statements", SeedURL: "https://bsr.com.vn/bao-cao-tai-chinh", AdapterKind: domain.AdapterHTML, Cadence: weekly, AllowedArtifactHosts: []string{"bsr.com.vn"}, Enabled: true},
 		"ir-ctg":           {ID: "ir-ctg", Ticker: "CTG", OwnerKind: domain.SourceIssuerIR, Name: "VietinBank Periodic Reports", SeedURL: "https://investor.vietinbank.vn/vi/periodicreports.aspx", AdapterKind: domain.AdapterHTML, Cadence: weekly, AllowedArtifactHosts: []string{"investor.vietinbank.vn", "vietinbank.vn"}, Enabled: true},

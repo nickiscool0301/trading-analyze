@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"trading-analyze/internal/adapters"
+	"trading-analyze/internal/adapters/acb"
 	"trading-analyze/internal/adapters/hose"
 	"trading-analyze/internal/adapters/ir"
 	"trading-analyze/internal/domain"
@@ -27,6 +28,7 @@ func TestNewRegistryResolvesHOSEDisclosureAdapter(t *testing.T) {
 		{domain.AdapterHOSEDisclosures, (*hose.DisclosureAdapter)(nil)},
 		{domain.AdapterHTML, (*ir.HTMLAdapter)(nil)},
 		{domain.AdapterBrowser, (*ir.BrowserAdapter)(nil)},
+		{domain.AdapterACBAPI, (*acb.Adapter)(nil)},
 	}
 	for _, tt := range tests {
 		adapter, err := registry.For(tt.kind)
@@ -44,6 +46,10 @@ func TestNewRegistryResolvesHOSEDisclosureAdapter(t *testing.T) {
 			}
 		case domain.AdapterBrowser:
 			if _, ok := adapter.(*ir.BrowserAdapter); !ok {
+				t.Fatalf("adapter=%T", adapter)
+			}
+		case domain.AdapterACBAPI:
+			if _, ok := adapter.(*acb.Adapter); !ok {
 				t.Fatalf("adapter=%T", adapter)
 			}
 		}

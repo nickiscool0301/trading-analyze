@@ -7,6 +7,7 @@ import (
 	"reflect"
 
 	"trading-analyze/internal/adapters"
+	"trading-analyze/internal/adapters/acb"
 	"trading-analyze/internal/adapters/hose"
 	"trading-analyze/internal/adapters/ir"
 	"trading-analyze/internal/domain"
@@ -33,6 +34,7 @@ func NewRegistry(deps Dependencies) (adapters.Registry, error) {
 	return adapters.NewRegistry(map[domain.AdapterKind]adapters.SourceAdapter{
 		domain.AdapterHTML:            ir.NewHTMLAdapter(deps.Fetcher, deps.Logger),
 		domain.AdapterBrowser:         ir.NewBrowserAdapter(deps.Renderer, deps.Fetcher, deps.Logger),
+		domain.AdapterACBAPI:          acb.NewAdapter(deps.Fetcher, deps.Logger),
 		domain.AdapterHOSEDisclosures: hose.NewDisclosureAdapter(deps.DisclosureBrowser, deps.Fetcher, deps.Logger),
 	}), nil
 }

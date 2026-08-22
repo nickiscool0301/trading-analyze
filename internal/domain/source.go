@@ -17,6 +17,7 @@ const (
 	AdapterHOSEDisclosures AdapterKind = "hose_disclosures"
 	AdapterHTML            AdapterKind = "html"
 	AdapterBrowser         AdapterKind = "browser_links"
+	AdapterACBAPI          AdapterKind = "acb_api"
 )
 
 type Source struct {

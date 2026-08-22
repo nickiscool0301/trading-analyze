@@ -178,7 +178,7 @@ func normalizeSource(raw sourceInput) (domain.Source, error) {
 		return domain.Source{}, fmt.Errorf("%w: owner_kind %q", ErrInvalidSource, raw.OwnerKind)
 	}
 	adapter := domain.AdapterKind(strings.TrimSpace(raw.AdapterKind))
-	if adapter != domain.AdapterHOSEDisclosures && adapter != domain.AdapterHTML && adapter != domain.AdapterBrowser {
+	if adapter != domain.AdapterHOSEDisclosures && adapter != domain.AdapterHTML && adapter != domain.AdapterBrowser && adapter != domain.AdapterACBAPI {
 		return domain.Source{}, fmt.Errorf("%w: %s", ErrUnknownAdapter, raw.AdapterKind)
 	}
 	cadence := strings.TrimSpace(raw.Cadence)
