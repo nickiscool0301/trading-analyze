@@ -196,7 +196,7 @@ func TestRunFinishesInterruptedRunAndJoinsFinishError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err := fixture.service.Run(ctx, fixture.hoseSource, fixture.issuer, fixture.window)
-	if !errors.Is(err, context.Canceled) || !errors.Is(err, fixture.repo.finishErr) || fixture.repo.finishCalls != 1 {
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, fixture.repo.finishErr) || fixture.repo.finishCalls != 1 || fixture.repo.finishContextErr != nil {
 		t.Fatalf("err=%v finish calls=%d", err, fixture.repo.finishCalls)
 	}
 }
@@ -405,6 +405,7 @@ type fakeRepository struct {
 	finishErr                                                  error
 	finishedErr                                                error
 	finishedSummary                                            *domain.RunSummary
+	finishContextErr                                           error
 	revisionErr                                                error
 	persistErr                                                 error
 	persistErrOnce                                             bool
@@ -527,8 +528,9 @@ func (r *fakeRepository) PersistCandidate(_ context.Context, record domain.Candi
 	}
 	return domain.CandidatePersistResult{Report: record.Report, Revision: record.Revision, Object: record.Object, Document: record.Document, Publication: record.Publication, ObjectCreated: objectCreated, PublicationCreated: publicationCreated}, nil
 }
-func (r *fakeRepository) FinishRun(_ context.Context, _ domain.CollectionRun, summary domain.RunSummary, runErr error) error {
+func (r *fakeRepository) FinishRun(ctx context.Context, _ domain.CollectionRun, summary domain.RunSummary, runErr error) error {
 	r.finishCalls++
+	r.finishContextErr = ctx.Err()
 	r.finishedSummary = &summary
 	r.finishedErr = runErr
 	return r.finishErr

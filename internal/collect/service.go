@@ -72,19 +72,21 @@ func (s *Service) runWithSnapshot(ctx context.Context, snapshot domain.UniverseS
 	}
 	s.logger.Info("collection run started", "run_id", run.ID, "source_id", source.ID, "issuer_id", issuer.ID)
 	defer func() {
+		finishCtx, cancelFinish := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancelFinish()
 		if recovered := recover(); recovered != nil {
 			panicErr := fmt.Errorf("collection panic: %v", recovered)
 			finished := time.Now().UTC()
 			run.FinishedAt = &finished
 			run.Status = domain.RunFailed
-			finishErr := finishRun(s.repo, ctx, run, summary, panicErr)
+			finishErr := finishRun(s.repo, finishCtx, run, summary, panicErr)
 			runErr = errors.Join(panicErr, finishErr)
 			panic(recovered)
 		}
 		finished := time.Now().UTC()
 		run.FinishedAt = &finished
 		run.Status = statusFor(summary, runErr)
-		finishErr := finishRun(s.repo, ctx, run, summary, runErr)
+		finishErr := finishRun(s.repo, finishCtx, run, summary, runErr)
 		s.logger.Info("collection run finished", "run_id", run.ID, "source_id", source.ID, "issuer_id", issuer.ID, "status", run.Status)
 		runErr = errors.Join(runErr, finishErr)
 	}()
