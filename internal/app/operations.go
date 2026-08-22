@@ -232,6 +232,7 @@ func (s *OperationsService) CollectIssuer(ctx context.Context, ticker string, fr
 	if err != nil {
 		return err
 	}
+	collected := false
 	for _, source := range sources {
 		if strings.EqualFold(source.Ticker, issuer.Ticker) || source.IssuerID == issuer.ID {
 			resolved, resolveErr := s.repo.SourceIssuer(ctx, source, from)
@@ -241,8 +242,14 @@ func (s *OperationsService) CollectIssuer(ctx context.Context, ticker string, fr
 			if resolved.ID != issuer.ID {
 				continue
 			}
-			return s.run(ctx, snapshot, source, issuer, adapters.DateWindow{From: from, To: now}, allow)
+			if err := s.run(ctx, snapshot, source, issuer, adapters.DateWindow{From: from, To: now}, allow); err != nil {
+				return err
+			}
+			collected = true
 		}
+	}
+	if collected {
+		return nil
 	}
 	return fmt.Errorf("source for issuer %q not found", issuer.Ticker)
 }

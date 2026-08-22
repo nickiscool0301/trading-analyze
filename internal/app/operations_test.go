@@ -70,6 +70,24 @@ func TestOperationsRetryCreatesNewRunFromFailedScope(t *testing.T) {
 	}
 }
 
+func TestCollectIssuerRunsAllMatchingSources(t *testing.T) {
+	repo := &fakeOperationsRepository{
+		snapshot: domain.UniverseSnapshot{ID: "snapshot-1", Canonical: true, Members: []domain.Issuer{{ID: "issuer-1", Ticker: "VJC"}}},
+		sources: []domain.Source{
+			{ID: "ir-vjc-audited", OwnerKind: domain.SourceIssuerIR, Ticker: "VJC", Cadence: "weekly", Enabled: true},
+			{ID: "ir-vjc-quarterly", OwnerKind: domain.SourceIssuerIR, Ticker: "VJC", Cadence: "weekly", Enabled: true},
+		},
+	}
+	collector := &fakeCollector{}
+	service := NewOperations(OperationsDependencies{Repository: repo, Collector: collector, Clock: fixedClock{time.Date(2026, 8, 2, 0, 0, 0, 0, time.UTC)}})
+	if err := service.CollectIssuer(context.Background(), "VJC", time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), true); err != nil {
+		t.Fatal(err)
+	}
+	if len(collector.runs) != 2 || collector.runs[0].SourceID != "ir-vjc-audited" || collector.runs[1].SourceID != "ir-vjc-quarterly" {
+		t.Fatalf("runs = %#v", collector.runs)
+	}
+}
+
 func TestStatusIncludesStablePerSourceFreshness(t *testing.T) {
 	repo := &freshnessOperationsRepository{fakeOperationsRepository: &fakeOperationsRepository{}}
 	service := NewOperations(OperationsDependencies{Repository: repo, Collector: &fakeCollector{}, Clock: fixedClock{time.Now()}})
