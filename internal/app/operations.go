@@ -152,6 +152,10 @@ func (s *OperationsService) incremental(ctx context.Context, allow bool, onlyOwn
 			collectionErrors = append(collectionErrors, fmt.Errorf("resolve source %s: %w", source.ID, err))
 			continue
 		}
+		if !snapshotHasIssuer(snapshot, issuer.ID) {
+			s.logger.Info("skipping source outside canonical snapshot", "source_id", source.ID, "ticker", issuer.Ticker)
+			continue
+		}
 		last, lastErr := s.repo.LastSuccessfulRun(ctx, source.ID, issuer.ID)
 		if lastErr != nil {
 			collectionErrors = append(collectionErrors, fmt.Errorf("load last run for source %s issuer %s: %w", source.ID, issuer.Ticker, lastErr))
@@ -189,6 +193,10 @@ func (s *OperationsService) Backfill(ctx context.Context, years int, allow bool)
 			issuer, sourceErr := s.repo.SourceIssuer(ctx, source, now)
 			if sourceErr != nil {
 				collectionErrors = append(collectionErrors, fmt.Errorf("resolve source %s: %w", source.ID, sourceErr))
+				continue
+			}
+			if !snapshotHasIssuer(snapshot, issuer.ID) {
+				s.logger.Info("skipping source outside canonical snapshot", "source_id", source.ID, "ticker", issuer.Ticker)
 				continue
 			}
 			issuers = []domain.Issuer{issuer}
@@ -351,6 +359,15 @@ func (s *OperationsService) run(ctx context.Context, snapshot domain.UniverseSna
 	}
 	_, err := s.collector.RunForSnapshot(ctx, snapshot, source, issuer, window, collect.RunOptions{AllowNoncanonical: allow})
 	return err
+}
+
+func snapshotHasIssuer(snapshot domain.UniverseSnapshot, issuerID string) bool {
+	for _, member := range snapshot.Members {
+		if member.ID == issuerID {
+			return true
+		}
+	}
+	return false
 }
 
 type wallClock struct{}
