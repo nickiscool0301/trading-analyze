@@ -137,6 +137,11 @@ func TestSourceIssuerResolvesTickerHistoryAndIgnoresStaleCache(t *testing.T) {
 	if !errors.Is(err, ErrSourceIssuerMapping) || !strings.Contains(err.Error(), "matched 0 issuers") {
 		t.Fatalf("missing mapping error = %v", err)
 	}
+	// Model a legacy-corrupt overlapping history so application-level
+	// ambiguity detection can be exercised without weakening production DDL.
+	if _, err := db.Exec(ctx, `ALTER TABLE issuer_identifiers DROP CONSTRAINT IF EXISTS issuer_identifiers_ticker_no_overlap; DROP INDEX IF EXISTS issuer_identifiers_ticker_owner`); err != nil {
+		t.Fatal(err)
+	}
 	ambiguousID := "00000000-0000-0000-0000-000000000103"
 	if _, err := repo.UpsertIssuer(ctx, domain.Issuer{ID: ambiguousID, LegalName: "Ambiguous Holder"}); err != nil {
 		t.Fatal(err)

@@ -9,10 +9,14 @@ cp .env.example .env
 set -a; . ./.env; set +a
 docker compose up -d postgres minio clamav
 go run ./cmd/collector universe sync --file configs/universe/vn30-development.yaml --allow-noncanonical
+# Fetch and archive the current official HOSE VN30 membership.
+go run ./cmd/collector universe sync-hose-vn30 \
+  --announced-at 2026-07-31T00:00:00+07:00 \
+  --effective-from 2026-08-01
 go run ./cmd/collector status
 ```
 
-The `universe sync` command requires `--file`; `--allow-noncanonical` is required for the checked-in development snapshot. `status --json` emits source freshness, counts, coverage gaps, and Review Cases:
+The `universe sync` command requires `--file`; `--allow-noncanonical` is required for the checked-in development snapshot. `universe sync-hose-vn30` fetches all three pages from HOSE's official index API, validates the 30-member set, archives the raw JSON evidence, and creates a canonical snapshot. `status --json` emits source freshness, counts, coverage gaps, and Review Cases:
 
 ```bash
 go run ./cmd/collector status --json

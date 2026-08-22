@@ -109,6 +109,29 @@ func TestSyncRetriesAdoptExistingVerifiedEvidenceKey(t *testing.T) {
 	}
 }
 
+func TestSyncHOSEVN30PersistsCanonicalAPIEvidence(t *testing.T) {
+	indexFetcher := &hoseIndexFixture{pages: map[int]string{
+		1: indexPage(1, 3, 30, []string{"VIC", "ACB"}),
+		2: indexPage(2, 3, 30, []string{"FPT", "HPG"}),
+		3: indexPage(3, 3, 30, fixtureTickers(26)),
+	}}
+	index, err := FetchHOSEVN30(context.Background(), indexFetcher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(index.Evidence)
+	validator := jsonFakeValidator{result: validate.Result{SHA256: hex.EncodeToString(sum[:]), ByteLength: int64(len(index.Evidence)), Bytes: index.Evidence}}
+	repo := &fakeRepository{}
+	svc := New(indexFetcher, validator, &fakeObjects{key: "sha256/index"}, repo)
+	got, err := svc.SyncHOSEVN30(context.Background(), time.Date(2026, 7, 31, 0, 0, 0, 0, time.UTC), time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Canonical || len(got.Members) != 30 || repo.snapshot.EvidenceURL != hoseVN30IndexURL {
+		t.Fatalf("snapshot = %#v", got)
+	}
+}
+
 func validInput(members []MemberInput) Input {
 	return Input{Name: "VN30", AnnouncedAt: time.Date(2026, 7, 3, 0, 0, 0, 0, time.UTC), EffectiveFrom: time.Date(2026, 7, 6, 0, 0, 0, 0, time.UTC), EvidenceURL: "https://example.test/evidence.pdf", Members: members}
 }
@@ -134,6 +157,18 @@ func (f *fakeFetcher) Get(context.Context, string) (fetch.Response, error) {
 type fakeValidator struct {
 	result validate.Result
 	err    error
+}
+
+type jsonFakeValidator struct {
+	result validate.Result
+}
+
+func (f jsonFakeValidator) Validate(context.Context, io.Reader) (validate.Result, error) {
+	return f.result, nil
+}
+
+func (f jsonFakeValidator) ValidateJSON(context.Context, io.Reader) (validate.Result, error) {
+	return f.result, nil
 }
 
 func (f fakeValidator) Validate(context.Context, io.Reader) (validate.Result, error) {

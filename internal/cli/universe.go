@@ -21,6 +21,10 @@ type UniverseSyncService interface {
 	Sync(context.Context, universe.Input) (domain.UniverseSnapshot, error)
 }
 
+type HOSEVN30SyncService interface {
+	SyncHOSEVN30(context.Context, time.Time, time.Time) (domain.UniverseSnapshot, error)
+}
+
 type UniverseServiceFactory func(config.Config) (UniverseSyncService, io.Closer, error)
 
 func productionUniverseFactory(cfg config.Config) (UniverseSyncService, io.Closer, error) {
@@ -110,7 +114,57 @@ func newUniverseCommandContext(cfg config.Config, factory ContextUniverseService
 	syncCmd.Flags().StringVar(&file, "file", "", "YAML universe snapshot input")
 	syncCmd.Flags().BoolVar(&allowNoncanonical, "allow-noncanonical", false, "allow development snapshots")
 	cmd.AddCommand(syncCmd)
+	cmd.AddCommand(newHOSEVN30SyncCommand(cfg, factory))
 	return cmd
+}
+
+func newHOSEVN30SyncCommand(cfg config.Config, factory ContextUniverseServiceFactory) *cobra.Command {
+	var announcedAt string
+	var effectiveFrom string
+	cmd := &cobra.Command{
+		Use: "sync-hose-vn30",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if factory == nil {
+				return errors.New("universe sync dependencies are not configured")
+			}
+			announced, err := time.Parse(time.RFC3339, announcedAt)
+			if err != nil {
+				return fmt.Errorf("parse --announced-at: %w", err)
+			}
+			effective, err := time.Parse("2006-01-02", effectiveFrom)
+			if err != nil {
+				return fmt.Errorf("parse --effective-from: %w", err)
+			}
+			service, closer, err := factory(cmd.Context(), cfg)
+			if err != nil {
+				return fmt.Errorf("create universe sync service: %w", errors.Join(err, closeIfPresent(closer)))
+			}
+			if closer == nil {
+				return errors.New("create universe sync service: nil resource closer")
+			}
+			defer closer.Close()
+			indexService, ok := service.(HOSEVN30SyncService)
+			if !ok {
+				return errors.New("universe sync service does not support HOSE VN30 index sync")
+			}
+			if _, err := indexService.SyncHOSEVN30(cmd.Context(), announced, effective); err != nil {
+				return fmt.Errorf("sync HOSE VN30: %w", err)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&announcedAt, "announced-at", "", "HOSE publication time in RFC3339")
+	cmd.Flags().StringVar(&effectiveFrom, "effective-from", "", "VN30 effective date in YYYY-MM-DD")
+	_ = cmd.MarkFlagRequired("announced-at")
+	_ = cmd.MarkFlagRequired("effective-from")
+	return cmd
+}
+
+func closeIfPresent(closer io.Closer) error {
+	if closer == nil {
+		return nil
+	}
+	return closer.Close()
 }
 
 func readUniverseInput(path string) (input universe.Input, readErr error) {

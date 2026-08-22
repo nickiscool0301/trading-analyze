@@ -1,14 +1,17 @@
 package universe
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/url"
 	"strings"
+	"time"
 
 	"trading-analyze/internal/domain"
 	"trading-analyze/internal/fetch"
@@ -34,6 +37,10 @@ type Fetcher interface {
 type Validator interface {
 	Validate(context.Context, io.Reader) (validate.Result, error)
 }
+
+type jsonValidator interface {
+	ValidateJSON(context.Context, io.Reader) (validate.Result, error)
+}
 type ObjectStore interface {
 	PutVerified(context.Context, validate.Result) (string, error)
 }
@@ -54,7 +61,7 @@ func New(fetcher Fetcher, validator Validator, objects ObjectStore, repo Reposit
 }
 
 func (s *Service) Sync(ctx context.Context, input Input) (domain.UniverseSnapshot, error) {
-	members, err := normalizeAndValidate(input)
+	_, err := normalizeAndValidate(input)
 	if err != nil {
 		return domain.UniverseSnapshot{}, err
 	}
@@ -65,10 +72,54 @@ func (s *Service) Sync(ctx context.Context, input Input) (domain.UniverseSnapsho
 	if response.Body == nil {
 		return domain.UniverseSnapshot{}, errors.New("evidence response has nil body")
 	}
-	verified, validateErr := s.validateAndClose(ctx, response.Body)
+	return s.syncEvidence(ctx, input, response.Body)
+}
+
+// SyncHOSEVN30 fetches the current administrator-maintained VN30 membership
+// and stores the paginated API responses as canonical evidence.
+func (s *Service) SyncHOSEVN30(ctx context.Context, announcedAt, effectiveFrom time.Time) (domain.UniverseSnapshot, error) {
+	index, err := FetchHOSEVN30(ctx, s.fetcher)
+	if err != nil {
+		return domain.UniverseSnapshot{}, err
+	}
+	return s.syncEvidence(ctx, Input{
+		Name:           "VN30",
+		AnnouncedAt:    announcedAt,
+		EffectiveFrom:  effectiveFrom,
+		EvidenceURL:    index.EvidenceURL,
+		EvidenceFormat: "hose_vn30_json",
+		Canonical:      true,
+		Members:        index.Members,
+	}, io.NopCloser(bytes.NewReader(index.Evidence)))
+}
+
+func (s *Service) syncEvidence(ctx context.Context, input Input, body io.ReadCloser) (domain.UniverseSnapshot, error) {
+	members, err := normalizeAndValidate(input)
+	if err != nil {
+		return domain.UniverseSnapshot{}, err
+	}
+	if input.EvidenceFormat == "hose_vn30_json" {
+		validator, ok := s.validator.(jsonValidator)
+		if !ok {
+			return domain.UniverseSnapshot{}, errors.New("JSON evidence validator is not configured")
+		}
+		verified, validateErr := s.validateJSONAndClose(ctx, validator, body)
+		if validateErr != nil {
+			return domain.UniverseSnapshot{}, validateErr
+		}
+		if err := validateHOSEVN30Evidence(verified.Bytes, input.Members); err != nil {
+			return domain.UniverseSnapshot{}, err
+		}
+		return s.persistEvidence(ctx, input, members, verified)
+	}
+	verified, validateErr := s.validateAndClose(ctx, body)
 	if validateErr != nil {
 		return domain.UniverseSnapshot{}, validateErr
 	}
+	return s.persistEvidence(ctx, input, members, verified)
+}
+
+func (s *Service) persistEvidence(ctx context.Context, input Input, members []domain.Issuer, verified validate.Result) (domain.UniverseSnapshot, error) {
 	if err := verifiedIntegrity(verified); err != nil {
 		return domain.UniverseSnapshot{}, err
 	}
@@ -91,6 +142,47 @@ func (s *Service) Sync(ctx context.Context, input Input) (domain.UniverseSnapsho
 		return domain.UniverseSnapshot{}, err
 	}
 	return stored, nil
+}
+
+func (s *Service) validateJSONAndClose(ctx context.Context, validator jsonValidator, body io.ReadCloser) (validate.Result, error) {
+	result, validationErr := validator.ValidateJSON(ctx, body)
+	closeErr := body.Close()
+	if validationErr != nil {
+		return validate.Result{}, errors.Join(validationErr, closeErr)
+	}
+	if closeErr != nil {
+		return validate.Result{}, closeErr
+	}
+	return result, nil
+}
+
+func validateHOSEVN30Evidence(raw []byte, members []MemberInput) error {
+	var evidence hoseIndexEvidence
+	if err := json.Unmarshal(raw, &evidence); err != nil {
+		return fmt.Errorf("decode HOSE VN30 evidence manifest: %w", err)
+	}
+	if evidence.Index != "VN30" || evidence.SourceURL != hoseVN30IndexURL || len(evidence.Pages) == 0 {
+		return errors.New("invalid HOSE VN30 evidence manifest")
+	}
+	seen := make(map[string]struct{}, len(members))
+	for _, pageRaw := range evidence.Pages {
+		var page hoseIndexPage
+		if err := json.Unmarshal(pageRaw, &page); err != nil {
+			return fmt.Errorf("decode HOSE VN30 evidence page: %w", err)
+		}
+		for _, item := range page.Data.List {
+			seen[item.Code] = struct{}{}
+		}
+	}
+	if len(seen) != len(members) {
+		return fmt.Errorf("HOSE VN30 evidence contains %d tickers, input contains %d", len(seen), len(members))
+	}
+	for _, member := range members {
+		if _, ok := seen[member.Ticker]; !ok {
+			return fmt.Errorf("HOSE VN30 evidence is missing ticker %s", member.Ticker)
+		}
+	}
+	return nil
 }
 
 func validateIssuerCardinality(members []domain.Issuer) error {

@@ -36,6 +36,18 @@ func TestValidatorAcceptsCleanPDFAndHashesBytes(t *testing.T) {
 	}
 }
 
+func TestValidatorAcceptsCleanJSONEvidence(t *testing.T) {
+	scanner := scannerStub{status: ScanClean}
+	v := New(1024, scanner)
+	result, err := v.ValidateJSON(context.Background(), strings.NewReader(`{"members":["ACB"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.MediaType != "application/json" || result.ByteLength == 0 {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
 func TestValidatorAcceptsZIP(t *testing.T) {
 	v := New(100<<20, scannerStub{status: ScanClean})
 	result, err := v.Validate(context.Background(), bytes.NewReader([]byte("PK\x03\x04archive")))

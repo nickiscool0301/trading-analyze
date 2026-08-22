@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -100,6 +101,38 @@ func (v Validator) Validate(ctx context.Context, r io.Reader) (Result, error) {
 		ByteLength: int64(len(payload)),
 		Bytes:      payload,
 	}, nil
+}
+
+// ValidateJSON validates small machine-readable evidence manifests with the
+// same size, malware, and hashing guarantees as report artifacts.
+func (v Validator) ValidateJSON(ctx context.Context, r io.Reader) (Result, error) {
+	payload, err := io.ReadAll(io.LimitReader(r, v.maxBytes+1))
+	if err != nil {
+		return Result{}, err
+	}
+	rejected := rejectedFor(payload, false, "")
+	if int64(len(payload)) > v.maxBytes {
+		rejected.Reason = ErrTooLarge.Error()
+		return Result{}, &validationError{cause: ErrTooLarge, rejected: rejected}
+	}
+	if !json.Valid(payload) {
+		rejected.Reason = ErrUnsupportedContent.Error()
+		return Result{}, &validationError{cause: ErrUnsupportedContent, rejected: rejected}
+	}
+	status, scanErr := v.scanner.Scan(ctx, bytes.NewReader(payload))
+	if scanErr != nil || status == ScanError {
+		rejected.Reason = ErrScan.Error()
+		if scanErr == nil {
+			scanErr = ErrScan
+		}
+		return Result{}, &validationError{cause: fmt.Errorf("scan: %w", scanErr), rejected: rejected}
+	}
+	if status != ScanClean {
+		rejected.Reason = ErrInfected.Error()
+		return Result{}, &validationError{cause: ErrInfected, rejected: rejected}
+	}
+	sum := sha256.Sum256(payload)
+	return Result{SHA256: hex.EncodeToString(sum[:]), MediaType: "application/json", ByteLength: int64(len(payload)), Bytes: payload}, nil
 }
 
 func rejectedFor(payload []byte, safe bool, reason string) Rejected {

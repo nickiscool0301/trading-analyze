@@ -46,6 +46,8 @@ The latest complete basket independently verified during this research is the 30
 
 This is **primary evidence of the tracker's disclosed portfolio, not a substitute for HOSE's canonical constituent announcement**. The distinction matters around review dates. For example, the tracker's [2026-03-25 basket](https://staticfile.hsx.vn/Uploads/UploadDocuments/2446434/20260324%20-%20FUEKIV30%20-%20DMCK%20co%20cau%20ngay%2025.03.2026.pdf) contained DGC rather than BSR. The pipeline must re-resolve membership from the latest dated HOSE announcement before production ingestion, especially during January/July review windows.
 
+The implementation now uses HOSE's official paginated index endpoint (`/l/api/v1/1/indicies/5/securities`) for canonical synchronization. The response observed on 2026-08-22 contained 30 members and included DGC rather than BSR. `collector universe sync-hose-vn30` archives all raw API pages into one content-addressed JSON evidence manifest and verifies the supplied member set before persistence. The API is a frontend-backed interface rather than a published data contract, so retain its raw pages and monitor schema changes.
+
 ## Regulatory disclosure sources
 
 | Authority/source | Stable discovery page | Coverage and role | Access/technical notes observed 2026-08-01 |
