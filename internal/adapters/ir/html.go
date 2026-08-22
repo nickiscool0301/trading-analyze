@@ -41,6 +41,9 @@ func NewHTMLAdapter(fetcher Fetcher, loggers ...*slog.Logger) *HTMLAdapter {
 }
 
 func (a *HTMLAdapter) Discover(ctx context.Context, source domain.Source, issuer domain.Issuer, window adapters.DateWindow) (items []domain.Candidate, err error) {
+	discoveryCtx, cancel := context.WithTimeout(ctx, maxIRDiscoveryDuration)
+	defer cancel()
+	ctx = discoveryCtx
 	var adapterLogger *slog.Logger
 	if a != nil {
 		adapterLogger = a.logger
@@ -67,12 +70,12 @@ func (a *HTMLAdapter) Discover(ctx context.Context, source domain.Source, issuer
 	if response.Body == nil {
 		return nil, errors.New("fetch response has nil body")
 	}
-	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		return nil, err
+	closeErr := response.Body.Close()
+	if err != nil || closeErr != nil {
+		return nil, errors.Join(err, closeErr)
 	}
-	items, err = discoverPage(source, issuer, window, body)
+	items, err = discoverPageAt(source, issuer, window, source.SeedURL, body)
 	if err != nil {
 		return nil, err
 	}
@@ -100,22 +103,58 @@ func (a *HTMLAdapter) Discover(ctx context.Context, source domain.Source, issuer
 		if readErr != nil || closeErr != nil {
 			return nil, errors.Join(readErr, closeErr)
 		}
-		pageItems, discoverErr := discoverPage(source, issuer, window, pageBody)
+		pageItems, discoverErr := discoverPageAt(source, issuer, window, pageURL, pageBody)
 		if discoverErr != nil {
 			return nil, discoverErr
 		}
 		items = appendUniqueCandidates(items, pageItems)
 		pageURLs = append(pageURLs, paginationLinks(pageURL, pageBody)...)
 	}
+	landingURLs := reportPageLinks(source.SeedURL, body)
+	for page := 0; page < maxIRLandingPages && len(landingURLs) > 0; page++ {
+		pageURL := landingURLs[0]
+		landingURLs = landingURLs[1:]
+		if seenPages[pageURL] {
+			continue
+		}
+		seenPages[pageURL] = true
+		pageResponse, fetchErr := a.fetcher.Get(fetch.WithSourceHosts(ctx, source.SeedURL, source.AllowedArtifactHosts), pageURL)
+		if fetchErr != nil {
+			return nil, fetchErr
+		}
+		if pageResponse.Body == nil {
+			return nil, errors.New("report page response has nil body")
+		}
+		pageBody, readErr := io.ReadAll(pageResponse.Body)
+		closeErr := pageResponse.Body.Close()
+		if readErr != nil || closeErr != nil {
+			return nil, errors.Join(readErr, closeErr)
+		}
+		pageItems, discoverErr := discoverPageAt(source, issuer, window, pageURL, pageBody)
+		if discoverErr != nil {
+			return nil, discoverErr
+		}
+		items = appendUniqueCandidates(items, pageItems)
+		landingURLs = append(landingURLs, reportPageLinks(pageURL, pageBody)...)
+	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ArtifactURL < items[j].ArtifactURL })
 	return items, nil
 }
 
 const maxIRPaginationPages = 10
+const maxIRLandingPages = 20
+
+const maxIRDiscoveryDuration = 45 * time.Second
 
 func discoverPage(source domain.Source, issuer domain.Issuer, window adapters.DateWindow, body []byte) ([]domain.Candidate, error) {
+	return discoverPageAt(source, issuer, window, source.SeedURL, body)
+}
+
+func discoverPageAt(source domain.Source, issuer domain.Issuer, window adapters.DateWindow, landingURL string, body []byte) ([]domain.Candidate, error) {
+	pageSource := source
+	pageSource.SeedURL = landingURL
 	sum := sha256.Sum256(body)
-	return discoverLinks(source, issuer, window, string(body), hex.EncodeToString(sum[:]))
+	return discoverLinks(pageSource, issuer, window, string(body), hex.EncodeToString(sum[:]))
 }
 
 func appendUniqueCandidates(existing, additions []domain.Candidate) []domain.Candidate {
@@ -154,6 +193,35 @@ func paginationLinks(baseURL string, body []byte) []string {
 		}
 		text := strings.ToLower(strings.Join([]string{selection.Text(), attr(selection, "rel"), attr(selection, "aria-label"), attr(selection, "title")}, " "))
 		if !containsPaginationMarker(text) || seen[candidate.String()] {
+			return
+		}
+		seen[candidate.String()] = true
+		links = append(links, candidate.String())
+	})
+	return links
+}
+
+func reportPageLinks(baseURL string, body []byte) []string {
+	base, err := url.Parse(baseURL)
+	if err != nil || !isHTTPURL(base) {
+		return nil
+	}
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(string(body)))
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	links := make([]string, 0)
+	doc.Find("a[href]").Each(func(_ int, selection *goquery.Selection) {
+		href, ok := selection.Attr("href")
+		if !ok {
+			return
+		}
+		candidate, parseErr := base.Parse(strings.TrimSpace(href))
+		if parseErr != nil || !isHTTPURL(candidate) || !strings.EqualFold(candidate.Hostname(), base.Hostname()) || isArtifact(candidate) {
+			return
+		}
+		if candidate.String() == base.String() || !hasFinancialStatementToken(selection.Text()+" "+candidate.Path) || seen[candidate.String()] {
 			return
 		}
 		seen[candidate.String()] = true

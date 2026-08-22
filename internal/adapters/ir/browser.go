@@ -33,6 +33,9 @@ func NewBrowserAdapter(renderer Renderer, fetcher Fetcher, loggers ...*slog.Logg
 	return &BrowserAdapter{renderer: renderer, fetcher: fetcher, logger: logger}
 }
 func (a *BrowserAdapter) Discover(ctx context.Context, source domain.Source, issuer domain.Issuer, window adapters.DateWindow) (items []domain.Candidate, err error) {
+	discoveryCtx, cancel := context.WithTimeout(ctx, maxIRDiscoveryDuration)
+	defer cancel()
+	ctx = discoveryCtx
 	var adapterLogger *slog.Logger
 	if a != nil {
 		adapterLogger = a.logger
@@ -82,6 +85,25 @@ func (a *BrowserAdapter) Discover(ctx context.Context, source domain.Source, iss
 		}
 		items = appendUniqueCandidates(items, pageItems)
 		pageURLs = append(pageURLs, paginationLinks(pageURL, []byte(pageHTML))...)
+	}
+	landingURLs := reportPageLinks(source.SeedURL, []byte(html))
+	for page := 0; page < maxIRLandingPages && len(landingURLs) > 0; page++ {
+		pageURL := landingURLs[0]
+		landingURLs = landingURLs[1:]
+		if seenPages[pageURL] {
+			continue
+		}
+		seenPages[pageURL] = true
+		pageHTML, renderErr := a.renderer.HTML(ctx, pageURL)
+		if renderErr != nil {
+			return nil, renderErr
+		}
+		pageItems, discoverErr := discoverPageAt(source, issuer, window, pageURL, []byte(pageHTML))
+		if discoverErr != nil {
+			return nil, discoverErr
+		}
+		items = appendUniqueCandidates(items, pageItems)
+		landingURLs = append(landingURLs, reportPageLinks(pageURL, []byte(pageHTML))...)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ArtifactURL < items[j].ArtifactURL })
 	return items, nil

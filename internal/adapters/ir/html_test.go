@@ -166,6 +166,47 @@ func TestHTMLAdapterFollowsBoundedSameHostNextPagination(t *testing.T) {
 	}
 }
 
+func TestHTMLAdapterClosesInitialPageBeforePagination(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "2" {
+			_, _ = io.WriteString(w, `<a href="/reports/q2.pdf">BCTC Q2 2025</a>`)
+			return
+		}
+		_, _ = io.WriteString(w, `<a rel="next" href="/ir?page=2">Next</a><a href="/reports/q1.pdf">BCTC Q1 2025</a>`)
+	}))
+	defer server.Close()
+	client := fetch.New(config.Config{CrawlerContact: "test@example.invalid", PerHostRPS: 1000, PerHostConcurrency: 1}, fetch.WithHTTPClient(server.Client()), fetch.WithRobotsDisabled(), fetch.WithMaxAttempts(1))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	items, err := NewHTMLAdapter(client).Discover(ctx, domain.Source{ID: "s", SeedURL: server.URL + "/ir?page=1"}, domain.Issuer{ID: "i"}, adapters.DateWindow{From: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), To: time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("paginated candidates = %+v", items)
+	}
+}
+
+func TestHTMLAdapterFollowsReportLandingPage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/article":
+			_, _ = io.WriteString(w, `<a href="/reports/annual.pdf">Download BCTC 2025</a>`)
+		default:
+			_, _ = io.WriteString(w, `<a href="/article">Báo cáo tài chính năm 2025</a>`)
+		}
+	}))
+	defer server.Close()
+
+	items, err := NewHTMLAdapter(testFetcher{client: server.Client()}).Discover(context.Background(), domain.Source{SeedURL: server.URL + "/ir"}, domain.Issuer{Ticker: "DGC"}, adapters.DateWindow{From: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), To: time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].LandingURL != server.URL+"/article" || !strings.Contains(items[0].ArtifactURL, "/reports/annual.pdf") {
+		t.Fatalf("landing-page candidate = %+v", items)
+	}
+}
+
 type testFetcher struct{ client *http.Client }
 
 func (f testFetcher) Get(ctx context.Context, rawURL string) (fetch.Response, error) {
