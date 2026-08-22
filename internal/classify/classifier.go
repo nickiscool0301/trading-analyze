@@ -63,7 +63,7 @@ func normalize(title string) string {
 
 func detectLanguage(title string) domain.Language {
 	vietnamese := containsAny(title, "bao cao", "bctc", "hop nhat", "rieng", "quy", "ban nien", "nam tai chinh", "kiem toan", "soat xet", "dinh chinh", "bo sung", "thay the")
-	english := containsAny(title, "english", "financial statements", "financial report", "consolidated", "separate", "annual", "quarter", "half year", "audited", "reviewed", "correction", "supplement", "replacement")
+	english := containsAny(title, "english", "financial statements", "financial report", "consolidated", "separate", "seperate", "annual", "quarter", "half year", "audited", "reviewed", "correction", "supplement", "replacement")
 	switch {
 	case vietnamese && english:
 		return domain.LanguageBilingual
@@ -124,8 +124,8 @@ func detectQuarter(title string) int {
 }
 
 func detectScope(title string) domain.ReportScope {
-	consolidated := containsAny(title, "hop nhat", "consolidated")
-	separate := containsAny(title, "rieng", "separate")
+	consolidated := containsAny(title, "hop nhat", "hn", "consolidated")
+	separate := containsAny(title, "rieng", "rl", "cong ty me", "separate", "seperate")
 	switch {
 	case consolidated && separate:
 		return domain.ScopeCombined

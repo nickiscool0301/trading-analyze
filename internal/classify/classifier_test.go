@@ -89,6 +89,34 @@ func TestClassifyVietnameseTitles(t *testing.T) {
 			scope: domain.ScopeConsolidated, assurance: domain.AssuranceUnaudited,
 			language: domain.LanguageBilingual, revision: domain.RevisionOriginal,
 		},
+		{
+			name:   "HOSE consolidated alias",
+			title:  "BCTC HN Quy 2 nam 2025",
+			period: domain.PeriodQuarter, fiscalYear: 2025, quarter: 2,
+			scope: domain.ScopeConsolidated, assurance: domain.AssuranceUnaudited,
+			language: domain.LanguageVietnamese, revision: domain.RevisionOriginal,
+		},
+		{
+			name:   "HOSE separate alias",
+			title:  "DGC BCTC RL Quy 1 nam 2025",
+			period: domain.PeriodQuarter, fiscalYear: 2025, quarter: 1,
+			scope: domain.ScopeSeparate, assurance: domain.AssuranceUnaudited,
+			language: domain.LanguageVietnamese, revision: domain.RevisionOriginal,
+		},
+		{
+			name:   "company parent alias",
+			title:  "DGC BCTC Cong ty me Q1 2025",
+			period: domain.PeriodQuarter, fiscalYear: 2025, quarter: 1,
+			scope: domain.ScopeSeparate, assurance: domain.AssuranceUnaudited,
+			language: domain.LanguageVietnamese, revision: domain.RevisionOriginal,
+		},
+		{
+			name:   "common English typo",
+			title:  "Seperate FS Q1 2025",
+			period: domain.PeriodQuarter, fiscalYear: 2025, quarter: 1,
+			scope: domain.ScopeSeparate, assurance: domain.AssuranceUnaudited,
+			language: domain.LanguageEnglish, revision: domain.RevisionOriginal,
+		},
 	}
 
 	for _, tt := range tests {

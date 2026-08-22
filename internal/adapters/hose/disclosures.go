@@ -161,7 +161,7 @@ func (a *DisclosureAdapter) Discover(ctx context.Context, source domain.Source, 
 	seen := map[string]bool{}
 	items = make([]domain.Candidate, 0)
 	for _, record := range records {
-		if normalizeTicker(record.Ticker) != normalizeTicker(issuer.Ticker) || !withinWindow(record.Date, window) || !ir.HasFinancialStatementToken(record.Title) {
+		if normalizeTicker(record.Ticker) != normalizeTicker(issuer.Ticker) || !withinWindow(record.Date, window) || !isFinancialReportTitle(record.Title) {
 			continue
 		}
 		artifact, err := seed.Parse(strings.TrimSpace(record.URL))
@@ -240,7 +240,7 @@ func (a *DisclosureAdapter) discoverCurrentAPI(ctx context.Context, source domai
 	seen := make(map[string]bool)
 	items := make([]domain.Candidate, 0)
 	for _, entry := range news {
-		if !ir.HasFinancialStatementToken(entry.Title) {
+		if !isFinancialReportTitle(entry.Title) {
 			continue
 		}
 		publishedAt := time.Unix(entry.PostedDate, 0).UTC()
@@ -266,6 +266,26 @@ func (a *DisclosureAdapter) discoverCurrentAPI(ctx context.Context, source domai
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ArtifactURL < items[j].ArtifactURL })
 	return items, nil
+}
+
+func isFinancialReportTitle(title string) bool {
+	normalized := strings.ToLower(strings.Join(strings.Fields(title), " "))
+	if !ir.HasFinancialStatementToken(normalized) {
+		return false
+	}
+	return !containsAny(normalized,
+		"giai trinh", "giải trình", "hop dong kiem toan", "hợp đồng kiểm toán",
+		"audit contract", "nhac nho", "nhắc nhở", "delay notice", "cham nop", "chậm nộp",
+	)
+}
+
+func containsAny(value string, terms ...string) bool {
+	for _, term := range terms {
+		if strings.Contains(value, term) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *DisclosureAdapter) lookupSecurityID(ctx context.Context, ticker string) (int64, error) {

@@ -110,6 +110,21 @@ func TestDisclosureAdapterRejectsFalsePositiveTitlesAndUnsafeArtifacts(t *testin
 	}
 }
 
+func TestDisclosureAdapterRejectsHOSEFinancialReportNotices(t *testing.T) {
+	payload := []byte(`[{
+		"symbol":"HPG","title":"Giải trình BCTC Q1 2025","date":"2025-03-31","url":"/explanation.pdf"
+	}, {
+		"symbol":"HPG","title":"BCTC HN Q1 2025","date":"2025-03-31","url":"/consolidated.pdf"
+	}]`)
+	items, err := NewDisclosureAdapter(&browserStub{jsonBodies: [][]byte{payload}}, fetcherStub{}).Discover(context.Background(), disclosureSource(), domain.Issuer{ID: "issuer-hpg", Ticker: "HPG"}, fullWindow())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].OriginalTitle != "BCTC HN Q1 2025" {
+		t.Fatalf("items = %+v", items)
+	}
+}
+
 func TestDisclosureAdapterReturnsSourceDriftForValidPayloadWithoutRecognizableRecords(t *testing.T) {
 	browser := &browserStub{html: string(readFixture(t, "testdata/hose/disclosure-page.html")), jsonBodies: [][]byte{[]byte(`{"items":[]}`)}}
 	_, err := NewDisclosureAdapter(browser, fetcherStub{}).Discover(context.Background(), disclosureSource(), domain.Issuer{Ticker: "HPG"}, fullWindow())
