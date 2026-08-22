@@ -2,11 +2,10 @@ package ir
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"log/slog"
 	"regexp"
+	"sort"
 
 	"trading-analyze/internal/adapters"
 	"trading-analyze/internal/domain"
@@ -56,8 +55,32 @@ func (a *BrowserAdapter) Discover(ctx context.Context, source domain.Source, iss
 	if err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256([]byte(html))
-	return discoverLinks(source, issuer, window, html, hex.EncodeToString(sum[:]))
+	items, err = discoverPage(source, issuer, window, []byte(html))
+	if err != nil {
+		return nil, err
+	}
+	seenPages := map[string]bool{source.SeedURL: true}
+	pageURLs := paginationLinks(source.SeedURL, []byte(html))
+	for page := 0; page < maxIRPaginationPages-1 && len(pageURLs) > 0; page++ {
+		pageURL := pageURLs[0]
+		pageURLs = pageURLs[1:]
+		if seenPages[pageURL] {
+			continue
+		}
+		seenPages[pageURL] = true
+		pageHTML, renderErr := a.renderer.HTML(ctx, pageURL)
+		if renderErr != nil {
+			return nil, renderErr
+		}
+		pageItems, discoverErr := discoverPage(source, issuer, window, []byte(pageHTML))
+		if discoverErr != nil {
+			return nil, discoverErr
+		}
+		items = appendUniqueCandidates(items, pageItems)
+		pageURLs = append(pageURLs, paginationLinks(pageURL, []byte(pageHTML))...)
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].ArtifactURL < items[j].ArtifactURL })
+	return items, nil
 }
 func (a *BrowserAdapter) Fetch(ctx context.Context, source domain.Source, candidate domain.Candidate) (adapters.FetchedDocument, error) {
 	return fetchCandidate(fetch.WithSourceHosts(ctx, source.SeedURL, source.AllowedArtifactHosts), a.fetcher, candidate)

@@ -40,6 +40,20 @@ func TestBrowserAdapterRejectsUnsafeSeedBeforeRendering(t *testing.T) {
 	}
 }
 
+func TestBrowserAdapterFollowsRenderedPagination(t *testing.T) {
+	renderer := &paginationRenderer{pages: map[string]string{
+		"https://fpt.example/ir?page=1": `<a rel="next" href="/ir?page=2">Next</a><a href="/reports/q1.pdf">BCTC Q1 2025</a>`,
+		"https://fpt.example/ir?page=2": `<a href="/reports/q2.pdf">BCTC Q2 2025</a>`,
+	}}
+	items, err := NewBrowserAdapter(renderer, testFetcher{}).Discover(context.Background(), domain.Source{ID: "ir-fpt", SeedURL: "https://fpt.example/ir?page=1", AdapterKind: domain.AdapterBrowser}, domain.Issuer{ID: "issuer-fpt", Ticker: "FPT"}, adapters.DateWindow{From: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), To: time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 || !strings.Contains(items[0].ArtifactURL, "q1.pdf") || !strings.Contains(items[1].ArtifactURL, "q2.pdf") {
+		t.Fatalf("paginated candidates = %+v", items)
+	}
+}
+
 type rendererStub struct{ html, gotURL string }
 
 func (r *rendererStub) HTML(_ context.Context, rawURL string) (string, error) {
@@ -47,6 +61,16 @@ func (r *rendererStub) HTML(_ context.Context, rawURL string) (string, error) {
 	return r.html, nil
 }
 func (r *rendererStub) CaptureJSON(context.Context, string, *regexp.Regexp) ([][]byte, error) {
+	return nil, nil
+}
+
+type paginationRenderer struct{ pages map[string]string }
+
+func (r *paginationRenderer) HTML(_ context.Context, rawURL string) (string, error) {
+	return r.pages[rawURL], nil
+}
+
+func (r *paginationRenderer) CaptureJSON(context.Context, string, *regexp.Regexp) ([][]byte, error) {
 	return nil, nil
 }
 
